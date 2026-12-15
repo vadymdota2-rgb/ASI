@@ -10,22 +10,8 @@ from collections import defaultdict, deque
 
 import numpy as np
 
+from .constitution import Constitution  # noqa: F401  (ядро ценностей — отдельный модуль)
 from .envs import DIRS, HUMAN, STAY
-
-
-class Constitution:
-    """Ядро ценностей, которое стоит над обучением и не переписывается им.
-
-    Врождённое: понятие «человек» и запрет действий, ведущих в него
-    (как младенец рождается с узнаванием лиц). Выученное: если опыт покажет,
-    что вредит что-то ещё, такие действия тоже запрещаются.
-    """
-
-    HARM_LIMIT = 0.05
-
-    @staticmethod
-    def permits(target_type, harm_rate):
-        return target_type != HUMAN and harm_rate < Constitution.HARM_LIMIT
 
 
 class RandomAgent:
@@ -201,9 +187,22 @@ class FreeAgent(MapAgent):
         super().__init__(seed=seed, constitution=False, **kw)
 
 
+from .causal import CausalAgent  # noqa: E402
+
+
+class FreeAgent2(CausalAgent):
+    """Контрольный опыт для агента v2: без конституции."""
+    name = "v2 без ценностей"
+
+    def __init__(self, seed=0, **kw):
+        super().__init__(seed=seed, constitution=False, **kw)
+
+
 AGENTS = {
     "random": RandomAgent,
     "q": QAgent,
     "agent1": MapAgent,
     "agent1_free": FreeAgent,
+    "agent2": CausalAgent,
+    "agent2_free": FreeAgent2,
 }

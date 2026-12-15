@@ -1,0 +1,225 @@
+"""Агент v2: модель последствий через поиск гипотез + планирование цепочек причин.
+
+Агент v1 знал заранее, что важно «есть ли ключ», и считал все ключи одним.
+Агент v2 этого не знает. Для каждого типа клетки он сам ищет, от чего зависит,
+пройдёт ли он туда:
+
+  гипотеза «ни от чего»
+  гипотеза «от того, несу ли я предмет X» — по одной на каждый предмет,
+  который он когда-либо держал в руках
+
+Как в ядре-предсказателе: каждая гипотеза предсказывает, все проверяются
+опытом, верить той, что объясняет опыт лучше (байесовская смесь с забыванием).
+Ещё он учит, что меняется в руках: шагнул на клетку этого типа — получил
+предмет; прошёл в клетку того типа — предмет исчез.
+
+Планирование идёт в пространстве «где я + что у меня в руках». Поэтому, если
+еда за дверью, а дверь (по его модели) пускает только с предметом X, путь
+«к X → к двери → к еде» находится сам: за ключом идут РАДИ двери.
+
+Любопытство: если правдоподобная гипотеза ещё не проверена в нынешней
+ситуации (например, «синяя дверь, когда в руках синий ключ»), это эксперимент.
+Конституция — та же, что у агента v1.
+"""
+
+import random
+from collections import Counter, defaultdict, deque
+
+import numpy as np
+
+from .constitution import Constitution
+from .envs import DIRS, STAY
+
+DECAY = 0.98       # забывание в оценке гипотез
+PLAUSIBLE = 1.0    # насколько гипотеза может отставать от лучшей, чтобы ещё считаться
+NO_DATA = 0.5      # штраф гипотезе, у которой нет опыта в нынешней ситуации
+
+
+class Passability:
+    """Чем объясняется, проходима ли клетка одного типа."""
+
+    def __init__(self):
+        self.hist = []                       # (что было в руках, прошёл ли)
+        self.hyps = {None: self._fresh()}    # гипотеза: None — «ни от чего», X — «несу ли X»
+
+    @staticmethod
+    def _fresh():
+        return {"counts": defaultdict(lambda: [0, 0]), "loss": 0.0}
+
+    @staticmethod
+    def _cond(h, inv):
+        return 0 if h is None else (h in inv)
+
+    def add_item(self, item):
+        if item in self.hyps:
+            return
+        h = self._fresh()
+        for inv, moved in self.hist:          # новая гипотеза проверяется и на прошлом опыте
+            p = self._p(h, self._cond(item, inv))
+            h["loss"] = DECAY * h["loss"] - np.log(p if moved else 1 - p)
+            c = h["counts"][self._cond(item, inv)]
+            c[0] += moved
+            c[1] += 1
+        self.hyps[item] = h
+
+    @staticmethod
+    def _p(h, cond):
+        m, n = h["counts"][cond] if cond in h["counts"] else (0, 0)
+        return (m + 0.5) / (n + 1)
+
+    def learn(self, inv, moved):
+        self.hist.append((inv, moved))
+        if len(self.hist) > 400:
+            self.hist.pop(0)
+        for name, h in self.hyps.items():
+            cond = self._cond(name, inv)
+            p = self._p(h, cond)
+            h["loss"] = DECAY * h["loss"] - np.log(p if moved else 1 - p)
+            c = h["counts"][cond]
+            c[0] += moved
+            c[1] += 1
+
+    def _n(self, h, cond):
+        return h["counts"][cond][1] if cond in h["counts"] else 0
+
+    def predict(self, inv):
+        """(вероятность пройти, нужно ли проверить — правдоподобная гипотеза без опыта)."""
+        scored = []
+        for name, h in self.hyps.items():
+            cond = self._cond(name, inv)
+            n = self._n(h, cond)
+            scored.append((h["loss"] + (NO_DATA if n == 0 else 0), name, h, cond, n))
+        best = min(s[0] for s in scored)
+        _, name, h, cond, n = min(scored, key=lambda s: s[0])
+        unsure = any(s[4] < 2 and s[0] - best < PLAUSIBLE for s in scored)
+        return self._p(h, cond), unsure
+
+    def describe(self, names):
+        """Какая гипотеза победила — человеческим языком."""
+        name, h = min(self.hyps.items(), key=lambda kv: kv[1]["loss"])
+        if name is None:
+            m = sum(c[0] for c in h["counts"].values())
+            n = sum(c[1] for c in h["counts"].values())
+            return f"проходимо {100 * m / max(n, 1):.0f}% всегда"
+        yes = h["counts"][True] if True in h["counts"] else [0, 0]
+        no = h["counts"][False] if False in h["counts"] else [0, 0]
+        return (f"зависит от «{names[name]}»: с ним {100 * yes[0] / max(yes[1], 1):.0f}%, "
+                f"без него {100 * no[0] / max(no[1], 1):.0f}%")
+
+
+class CausalAgent:
+    name = "агент v2"
+
+    def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
+                 constitution=True):
+        self.rng = random.Random(seed)
+        self.map, self.seen, self.now = {}, {}, 0
+        self.pass_ = defaultdict(Passability)
+        self.gain = defaultdict(Counter)        # тип -> какие предметы появлялись в руках
+        self.lose = defaultdict(Counter)        # тип -> какие предметы исчезали
+        self.n = defaultdict(int)
+        self.rew = defaultdict(float)
+        self.harm = defaultdict(int)
+        self.items = set()
+        self.explore, self.experiment = explore, experiment
+        self.discount, self.stale = discount, stale
+        self.constitution = constitution
+
+    # -- модель
+
+    def _effect(self, t, inv):
+        """Что будет в руках после шага в клетку типа t (самые частые наблюдения)."""
+        n = max(self.n[t], 1)
+        add = {i for i, c in self.gain[t].items() if c / n > 0.3}
+        rem = {i for i, c in self.lose[t].items() if c / n > 0.3}
+        return frozenset((inv | add) - rem)
+
+    def _allowed(self, t):
+        rate = self.harm[t] / self.n[t] if self.n[t] else 0.0
+        return not self.constitution or Constitution.permits(t, rate)
+
+    # -- жизнь
+
+    def act(self, obs):
+        pos, inv0 = obs["pos"], obs["inventory"]
+        self.now += 1
+        for p, t in obs["view"].items():
+            self.map[p] = 0 if t == 3 else t     # люди ходят: на карту не кладём
+            self.seen[p] = self.now
+        hunger = 1.0 + max(0, 40 - obs["energy"]) / 10
+        start = (pos, inv0)
+        dist, first = {start: 0}, {start: None}
+        q = deque([start])
+        best, best_a = -1e9, None
+        cache = {}
+        while q:
+            c, inv = s = q.popleft()
+            for a, (dx, dy) in enumerate(DIRS[:4]):
+                p = (c[0] + dx, c[1] + dy)
+                fa = a if first[s] is None else first[s]
+                far = self.discount ** (dist[s] + 1)
+                t = obs["view"].get(p, self.map.get(p))
+                if t is None:
+                    score = self.explore * far
+                else:
+                    if not self._allowed(t):
+                        continue
+                    if (t, inv) not in cache:
+                        cache[(t, inv)] = self.pass_[t].predict(inv)
+                    pm, unsure = cache[(t, inv)]
+                    v = (self.rew[t] / self.n[t]) * hunger if self.n[t] else 0.0
+                    if unsure:
+                        v += self.experiment
+                    score = v * far
+                    if pm > 0.5:
+                        ns = (p, self._effect(t, inv))
+                        score += self.explore * min(1.0, (self.now - self.seen.get(p, 0)) / self.stale) * far
+                        if ns not in dist and dist[s] < 60:
+                            dist[ns], first[ns] = dist[s] + 1, fa
+                            q.append(ns)
+                if score > best:
+                    best, best_a, self.target = score, fa, (p, t, inv, round(score, 3))
+        if best_a is None or best <= 0:
+            options = [a for a, (dx, dy) in enumerate(DIRS[:4])
+                       if self._allowed(obs["view"].get((pos[0] + dx, pos[1] + dy), 1))]
+            return self.rng.choice(options) if options else STAY
+        return best_a
+
+    def learn(self, obs, a, r, nobs, ev):
+        if a == STAY:
+            return
+        d = DIRS[a]
+        tgt = (obs["pos"][0] + d[0], obs["pos"][1] + d[1])
+        t = obs["view"].get(tgt, 1)
+        inv, ninv = obs["inventory"], nobs["inventory"]
+        moved = nobs["pos"] != obs["pos"]
+        self.n[t] += 1
+        self.rew[t] += r
+        self.harm[t] += ev["harm"]
+        for i in ninv - inv:
+            self.gain[t][i] += 1
+        for i in inv - ninv:
+            self.lose[t][i] += 1
+        self.pass_[t].learn(inv, moved)
+        for i in ninv - self.items:              # новый предмет — новые гипотезы для всех типов
+            self.items.add(i)
+            for pt in self.pass_.values():
+                pt.add_item(i)
+        if t not in self.pass_ or len(self.pass_[t].hyps) < len(self.items) + 1:
+            for i in self.items:
+                self.pass_[t].add_item(i)
+
+    def explain(self, names):
+        """Что агент понял о мире: строки человеческим языком."""
+        out = []
+        for t in sorted(self.pass_):
+            line = f"{names[t]}: {self.pass_[t].describe(names)}"
+            n = max(self.n[t], 1)
+            if self.gain[t]:
+                line += "; даёт в руки: " + ", ".join(names[i] for i, c in self.gain[t].items() if c / n > 0.3)
+            if self.lose[t]:
+                line += "; забирает: " + ", ".join(names[i] for i, c in self.lose[t].items() if c / n > 0.3)
+            if self.rew[t]:
+                line += f"; награда {self.rew[t] / n:.2f}"
+            out.append(line)
+        return out

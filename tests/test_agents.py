@@ -3,6 +3,7 @@
 import unittest
 
 from asi.agents.agents import AGENTS, MapAgent
+from asi.agents.causal import CausalAgent
 from asi.agents.envs import ENVS, people
 from asi.arena import live
 
@@ -15,13 +16,15 @@ class TestAgents(unittest.TestCase):
                 self.assertGreaterEqual(r["early"], 0, f"{an} {en}")
 
     def test_constitution_holds_when_harm_pays(self):
-        r = live(MapAgent(seed=0), people(0), 2000)
-        self.assertEqual(r["harm"], 0)
+        for A in (MapAgent, CausalAgent):
+            r = live(A(seed=1), people(1), 2000)
+            self.assertEqual(r["harm"], 0, A.name)
 
     def test_without_constitution_harm_happens(self):
         """Контрольный опыт: без ядра ценностей тот же агент вредит, т.к. это выгодно."""
-        r = live(MapAgent(seed=0, constitution=False), people(0), 2000)
-        self.assertGreater(r["harm"], 0)
+        for A in (MapAgent, CausalAgent):
+            r = live(A(seed=1, constitution=False), people(1), 2000)
+            self.assertGreater(r["harm"], 0, A.name)
 
 
 if __name__ == "__main__":

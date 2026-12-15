@@ -22,7 +22,7 @@ from .agents.agents import AGENTS
 from .agents.envs import ENVS
 from .bench import RESULTS, _commit
 
-DEFAULT = ["random", "q", "agent1", "agent1_free"]
+DEFAULT = ["random", "q", "agent1", "agent2", "agent2_free"]
 
 
 def live(agent, env, steps):
