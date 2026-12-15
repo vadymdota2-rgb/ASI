@@ -1,0 +1,65 @@
+name: deploy
+
+# Деплой на VPS при каждом пуше в main (после зелёных тестов) или вручную.
+# Нужные секреты репозитория (Settings → Secrets and variables → Actions):
+#   VPS_HOST     адрес сервера
+#   VPS_USER     пользователь с sudo без пароля (или root)
+#   VPS_SSH_KEY  приватный SSH-ключ, публичная часть которого в ~/.ssh/authorized_keys на сервере
+#   VPS_PORT     (необязательно) порт SSH, по умолчанию 22
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency: deploy
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check secrets
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          if [ -z "$HOST" ]; then
+            echo "::warning::Секрет VPS_HOST не задан — деплой пропущен. См. README, раздел «Деплой»."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+      - name: Set up SSH
+        if: env.SKIP != '1'
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST: ${{ secrets.VPS_HOST }}
+          PORT: ${{ secrets.VPS_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$PORT" "$HOST" >> ~/.ssh/known_hosts
+      - name: Copy code and install
+        if: env.SKIP != '1'
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USER: ${{ secrets.VPS_USER }}
+          PORT: ${{ secrets.VPS_PORT || '22' }}
+        run: |
+          SSH="ssh -i ~/.ssh/id_deploy -p $PORT"
+          git rev-parse --short HEAD > REVISION
+          $SSH "$USER@$HOST" 'sudo mkdir -p /opt/asi && sudo chown $(id -un) /opt/asi'
+          rsync -az --delete -e "$SSH" \
+            --exclude .git --exclude .venv --exclude results \
+            ./ "$USER@$HOST:/opt/asi/"
+          $SSH "$USER@$HOST" 'sudo bash /opt/asi/deploy/setup.sh'
