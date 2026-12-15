@@ -28,7 +28,8 @@ jobs:
       - name: Full benchmark
         run: |
           python -m asi.bench | tee bench.txt
-          { echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          python -m asi.arena | tee arena.txt
+          { echo '```'; cat bench.txt; echo; cat arena.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: results

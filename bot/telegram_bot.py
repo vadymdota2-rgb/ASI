@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from asi import arena as arena_mod  # noqa: E402
 from asi.bench import RESULTS, _commit, bench, render  # noqa: E402
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
@@ -63,8 +64,12 @@ def latest_text():
         return "Результатов пока нет. Запустите /bench."
     out = json.loads(p.read_text())
     head = f"Прогон {out['time']}, commit {out['commit']}{' (быстрый)' if out['quick'] else ''}, {out['seconds']} c\n"
-    head += "Точность: первые 200 шагов → конец жизни, биты на символ\n\n"
-    return head + render(out, compact=True)
+    head += "ПРЕДСКАЗАНИЕ. Точность: первые 200 шагов → конец жизни, биты на символ\n\n"
+    text = head + render(out, compact=True)
+    pa = RESULTS / "arena_latest.json"
+    if pa.exists():
+        text += "\n\nДЕЙСТВИЕ (арена). " + arena_mod.render(json.loads(pa.read_text()), compact=True)
+    return text
 
 
 def run_bench(chats, quick):
@@ -76,6 +81,7 @@ def run_bench(chats, quick):
         for c in chats:
             send(c, "Запускаю " + ("быстрый прогон…" if quick else "полный прогон, около минуты…"))
         bench(quick=quick)
+        arena_mod.arena(quick=quick)
         for c in chats:
             send(c, latest_text(), pre=True)
     except Exception:
