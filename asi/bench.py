@@ -92,12 +92,12 @@ def render(out, compact=False):
         for key, l in lrn.items():
             lines.append(f"▸ {l['name']} ({key})")
             for w, s in l["scores"].items():
-                lines.append(f"  {w:<12} {s['early']:>5.0f} → {s['late']:>4.0f}%  {s['bits']:.2f} бит")
+                lines.append(f"  {w:<16} {s['early']:>5.0f} → {s['late']:>4.0f}%  {s['bits']:.2f} бит")
         return "\n".join(lines)
-    head = f"{'мир':<14}" + "".join(f"{l['name']:>30}" for l in lrn.values())
-    lines += [head, f"{'':<14}" + f"{'0-200  200-1k  конец  бит':>30}" * len(lrn), "-" * len(head)]
+    head = f"{'мир':<18}" + "".join(f"{l['name']:>30}" for l in lrn.values())
+    lines += [head, f"{'':<18}" + f"{'0-200  200-1k  конец  бит':>30}" * len(lrn), "-" * len(head)]
     for w in list(WORLDS) + ["среднее"]:
-        row = f"{w:<14}"
+        row = f"{w:<18}"
         for l in lrn.values():
             s = l["scores"][w]
             row += f"{s['early']:9.0f}{s['mid']:7.0f}{s['late']:7.0f}{s['bits']:7.2f}"

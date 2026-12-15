@@ -110,7 +110,17 @@ class Core(Learner):
         p[self.hist[-k]] = conf
         return p
 
+    def _special_probs(self, e):
+        return self._match_probs()
+
+    def _learn_special(self, sym):
+        pass
+
     # -- смешивание
+
+    def _situation(self):
+        """Кому верить, решается по ситуации: последний символ + насколько уверенное совпадение."""
+        return (self.hist[-1] if self.hist else -1, self._mstate)
 
     def predict(self):
         rows = []
@@ -123,10 +133,9 @@ class Core(Learner):
             elif e[0] == "off":
                 rows.append(self._off_probs(e[1]))
             else:
-                rows.append(self._match_probs())
+                rows.append(self._special_probs(e))
         self._P = np.array(rows)
-        # кому верить, решается по ситуации: последний символ + насколько уверенное совпадение
-        self._key = (self.hist[-1] if self.hist else -1, self._mstate)
+        self._key = self._situation()
         L = self.loss.get(self._key)
         if L is None:
             L = np.zeros(self.E)
@@ -138,6 +147,7 @@ class Core(Learner):
     def update(self, sym):
         L = self.loss.get(self._key, np.zeros(self.E))
         self.loss[self._key] = self.decay * L - np.log(np.maximum(self._P[:, sym], 1e-12))
+        self._learn_special(sym)
         for i, r, guess in self._cands:  # каждое совпадение учится, насколько ему верить
             self.match_hits[i, r, 0 if guess == sym else 1] += 1
         if self.hist:
