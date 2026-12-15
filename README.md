@@ -16,7 +16,8 @@ asi/
     base.py          интерфейс разума: predict() -> вероятности, update(символ)
     baselines.py     базовые уровни: случайный, статистика, нейросеть
     __init__.py      реестр LEARNERS
-bot/telegram_bot.py  Telegram-бот: результаты и запуск прогонов
+bot/telegram_bot.py  Telegram-бот на VPS: результаты и запуск прогонов по командам
+bot/notify.py        разовый отчёт в Telegram (из GitHub Actions)
 deploy/              установка на VPS (systemd), пример настроек бота
 tests/               быстрые проверки
 .claude/skills/      навыки для Claude Code: как работать с проектом
@@ -47,7 +48,22 @@ python -m asi.bench                    # полный прогон, ~20 с
 python -m asi.bench --learners ngram,net
 ```
 
-## Telegram-бот
+## Отчёты в Telegram без сервера (сейчас основной способ)
+
+Каждый пуш в `main` → GitHub Actions (workflow `report`) прогоняет полный
+полигон → таблица приходит в Telegram. Вручную: Actions → report → Run workflow.
+Результат также виден на странице запуска (Summary) и скачивается как artifact.
+
+Настроить один раз:
+
+1. [@BotFather](https://t.me/BotFather) → `/newbot` → токен. Напишите своему боту любое сообщение (иначе он не сможет писать вам).
+2. Узнайте свой id: напишите [@userinfobot](https://t.me/userinfobot).
+3. Репозиторий → Settings → Secrets and variables → Actions → New repository secret:
+   `TELEGRAM_TOKEN` и `TELEGRAM_CHAT_ID`.
+
+Без секретов прогон всё равно идёт, а результат виден в Summary.
+
+## Telegram-бот на VPS (позже, для команд /bench, /status)
 
 1. В Telegram напишите [@BotFather](https://t.me/BotFather) → `/newbot` → получите токен.
 2. Токен кладётся только на сервер в `/etc/asi/bot.env`. Не в код, не в чат, не в GitHub.

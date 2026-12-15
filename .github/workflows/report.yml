@@ -1,0 +1,49 @@
+name: report
+
+# Полный прогон полигона на серверах GitHub и отчёт в Telegram.
+# Запускается при каждом пуше в main и вручную (Actions → report → Run workflow).
+# Секреты репозитория (Settings → Secrets and variables → Actions):
+#   TELEGRAM_TOKEN    токен бота от @BotFather
+#   TELEGRAM_CHAT_ID  ваш id в Telegram (узнать: написать @userinfobot)
+# Без секретов прогон всё равно идёт, а результат виден на странице запуска (Summary).
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: report
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Full benchmark
+        run: |
+          python -m asi.bench | tee bench.txt
+          { echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: results/
+      - name: Send to Telegram
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MSG: ${{ github.event.head_commit.message || 'ручной запуск' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$TELEGRAM_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::warning::Секреты TELEGRAM_TOKEN / TELEGRAM_CHAT_ID не заданы — отчёт только в Summary."
+            exit 0
+          fi
+          export REPORT_HEADER="🧠 $(printf '%s' "$MSG" | head -1)
+          $RUN_URL"
+          python bot/notify.py
