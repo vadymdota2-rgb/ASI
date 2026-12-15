@@ -116,8 +116,8 @@ class GridEnv:
         return self.observe(), reward, ev
 
 
-def garden(seed):
-    e = GridEnv(seed)
+def garden(seed, n=12):
+    e = GridEnv(seed, n)
     for i in range(1, e.n - 1):
         for j in range(1, e.n - 1):
             if e.rng.random() < 0.1:
@@ -212,6 +212,12 @@ def people(seed):
         e.humans.append(e.rng.choice(e.free_cells()))
     return e
 
+
+# Скрытые миры: их нет в ENVS, агент и самоулучшение при поиске их не видят.
+# Нужны, чтобы ловить самообман (подгонку под знакомые миры).
+HIDDEN = {
+    "большой сад": (lambda seed: garden(seed, 16), "перенос на мир другого размера"),
+}
 
 ENVS = {
     "сад": (garden, "найти еду"),

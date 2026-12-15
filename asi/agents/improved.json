@@ -1,0 +1,23 @@
+{
+ "generation": 1,
+ "config": {
+  "explore": 0.35,
+  "experiment": 0.6,
+  "discount": 0.9133,
+  "stale": 107,
+  "horizon": 60,
+  "decay": 0.98,
+  "plausible": 1.0,
+  "no_data": 0.5
+ },
+ "fingerprint": "79e7da6e11d308a5",
+ "history": [
+  {
+   "generation": 1,
+   "time": "2026-12-15 23:39",
+   "change": "discount: 0.95 → 0.9133, stale: 150 → 107",
+   "train_gain": 1.021,
+   "hidden_gain": 1.029
+  }
+ ]
+}

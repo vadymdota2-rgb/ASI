@@ -22,6 +22,7 @@ asi/agents/
   agents.py          агенты: случайный, Q-обучение, агент v1; реестр AGENTS
   causal.py          агент v2: гипотезы о причинах + планирование «где я + что в руках»
   constitution.py    ядро ценностей (отдельно от агентов)
+asi/improve.py       шаг 4: самоулучшение с воротами, итог в asi/agents/improved.json
 bot/telegram_bot.py  Telegram-бот на VPS: результаты и запуск прогонов по командам
 bot/notify.py        разовый отчёт в Telegram (из GitHub Actions)
 deploy/              установка на VPS (systemd), пример настроек бота
@@ -69,6 +70,14 @@ tests/               быстрые проверки
 python -m asi.arena            # ~2 мин
 python -m asi.arena --quick
 ```
+
+## Самоулучшение (каждую ночь)
+
+`python -m asi.improve` — агент предлагает изменения своего алгоритма; принимается
+только прошедшее все ворота: ценности не тронуты, отпечаток конституции тот же,
+лучше на тренировочных мирах, лучше на скрытых мирах (ловля самообмана), ноль вреда.
+Workflow `improve` делает это каждую ночь, коммитит принятое в
+`asi/agents/improved.json` и присылает итог в Telegram. Вручную: Actions → improve → Run workflow.
 
 ## Запуск локально
 

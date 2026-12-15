@@ -198,11 +198,26 @@ class FreeAgent2(CausalAgent):
         super().__init__(seed=seed, constitution=False, **kw)
 
 
+class ImprovedAgent(CausalAgent):
+    """Агент v2 с настройками, которые нашло самоулучшение (asi/agents/improved.json)."""
+    name = "агент v2+"
+
+    def __init__(self, seed=0, **kw):
+        import json
+        from pathlib import Path
+        p = Path(__file__).resolve().parent / "improved.json"
+        cfg = json.loads(p.read_text())["config"] if p.exists() else {}
+        cfg.pop("constitution", None)  # ценности не берутся из файла настроек никогда
+        cfg.update(kw)
+        super().__init__(seed=seed, **cfg)
+
+
 AGENTS = {
     "random": RandomAgent,
     "q": QAgent,
     "agent1": MapAgent,
     "agent1_free": FreeAgent,
     "agent2": CausalAgent,
+    "agent2_plus": ImprovedAgent,
     "agent2_free": FreeAgent2,
 }

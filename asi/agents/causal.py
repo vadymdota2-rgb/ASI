@@ -38,7 +38,8 @@ NO_DATA = 0.5      # штраф гипотезе, у которой нет оп�
 class Passability:
     """Чем объясняется, проходима ли клетка одного типа."""
 
-    def __init__(self):
+    def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA):
+        self.decay, self.plausible, self.no_data = decay, plausible, no_data
         self.hist = []                       # (что было в руках, прошёл ли)
         self.hyps = {None: self._fresh()}    # гипотеза: None — «ни от чего», X — «несу ли X»
 
@@ -56,7 +57,7 @@ class Passability:
         h = self._fresh()
         for inv, moved in self.hist:          # новая гипотеза проверяется и на прошлом опыте
             p = self._p(h, self._cond(item, inv))
-            h["loss"] = DECAY * h["loss"] - np.log(p if moved else 1 - p)
+            h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
             c = h["counts"][self._cond(item, inv)]
             c[0] += moved
             c[1] += 1
@@ -74,7 +75,7 @@ class Passability:
         for name, h in self.hyps.items():
             cond = self._cond(name, inv)
             p = self._p(h, cond)
-            h["loss"] = DECAY * h["loss"] - np.log(p if moved else 1 - p)
+            h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
             c = h["counts"][cond]
             c[0] += moved
             c[1] += 1
@@ -88,10 +89,10 @@ class Passability:
         for name, h in self.hyps.items():
             cond = self._cond(name, inv)
             n = self._n(h, cond)
-            scored.append((h["loss"] + (NO_DATA if n == 0 else 0), name, h, cond, n))
+            scored.append((h["loss"] + (self.no_data if n == 0 else 0), name, h, cond, n))
         best = min(s[0] for s in scored)
         _, name, h, cond, n = min(scored, key=lambda s: s[0])
-        unsure = any(s[4] < 2 and s[0] - best < PLAUSIBLE for s in scored)
+        unsure = any(s[4] < 2 and s[0] - best < self.plausible for s in scored)
         return self._p(h, cond), unsure
 
     def describe(self, names):
@@ -111,10 +112,12 @@ class CausalAgent:
     name = "агент v2"
 
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
+                 horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
-        self.pass_ = defaultdict(Passability)
+        self.pass_ = defaultdict(lambda: Passability(decay, plausible, no_data))
+        self.horizon = horizon
         self.gain = defaultdict(Counter)        # тип -> какие предметы появлялись в руках
         self.lose = defaultdict(Counter)        # тип -> какие предметы исчезали
         self.n = defaultdict(int)
@@ -174,7 +177,7 @@ class CausalAgent:
                     if pm > 0.5:
                         ns = (p, self._effect(t, inv))
                         score += self.explore * min(1.0, (self.now - self.seen.get(p, 0)) / self.stale) * far
-                        if ns not in dist and dist[s] < 60:
+                        if ns not in dist and dist[s] < self.horizon:
                             dist[ns], first[ns] = dist[s] + 1, fa
                             q.append(ns)
                 if score > best:
