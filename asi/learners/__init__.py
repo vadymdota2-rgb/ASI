@@ -3,6 +3,7 @@
 from .baselines import NGramMix, OnlineNet, Uniform
 from .core import Core
 from .core2 import CoreV2
+from .core3 import CoreV3
 
 LEARNERS = {
     "uniform": Uniform,
@@ -10,4 +11,5 @@ LEARNERS = {
     "net": OnlineNet,
     "core": Core,
     "core2": CoreV2,
+    "core3": CoreV3,
 }

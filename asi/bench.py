@@ -66,8 +66,11 @@ def _commit():
         return "unknown"
 
 
+DEFAULT = ["ngram", "net", "core2", "core3"]  # остальные: --learners uniform,core,...
+
+
 def bench(names=None, quick=False):
-    names = names or list(LEARNERS)
+    names = names or DEFAULT
     steps, seeds = (1500, (1,)) if quick else (4000, (1, 2, 3))
     t0 = time.time()
     out = {

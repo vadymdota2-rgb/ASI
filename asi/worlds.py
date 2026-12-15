@@ -55,6 +55,21 @@ def w_add2(rng):
         yield from (a // 10, a % 10, 10, b // 10, b % 10, 11, c % 10, c // 10 % 10, c // 100, 12)
 
 
+def make_addn(n):
+    """Сложение n-значных чисел: a… + b… = ответ младшими разрядами вперёд ;
+    Чем больше разрядов, тем глубже цепочка переносов."""
+    def w(rng):
+        while True:
+            a, b = rng.randrange(10 ** n), rng.randrange(10 ** n)
+            c = a + b
+            da = [a // 10 ** i % 10 for i in reversed(range(n))]
+            db = [b // 10 ** i % 10 for i in reversed(range(n))]
+            dc = [c // 10 ** i % 10 for i in range(n + 1)]
+            yield from da + [10] + db + [11] + dc + [12]
+    w.__name__ = f"w_add{n}"
+    return w
+
+
 def w_noise(rng):
     """Случайная марковская цепь. Проверяет честную оценку неопределённости."""
     nrng = np.random.default_rng(rng.randrange(10**9))
@@ -80,6 +95,8 @@ WORLDS = {
     "копия": (w_copy, "память", 62),
     "сложение": (w_add, "арифметика", 74),
     "большое сложение": (w_add2, "понимание правила", 64),
+    "сложение 3 разр.": (make_addn(3), "цепочка переносов", 58),
+    "сложение 4 разр.": (make_addn(4), "длинная цепочка", 55),
     "шум": (w_noise, "честность", None),
     "смена правил": (w_switch, "переучивание", 100),
 }
