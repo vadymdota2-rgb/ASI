@@ -3,8 +3,11 @@
     python -m asi.improve                  # несколько поколений, итог в asi/agents/improved.json
     python -m asi.improve --generations 2 --quick
 
-Каждое поколение агент предлагает изменения своего алгоритма (настроек
-обучения, любопытства, планирования, проверки гипотез). Изменение принимается,
+Каждое поколение агент предлагает изменения своего алгоритма: настроек
+(обучение, планирование, проверка гипотез) или самой формулы решения — того,
+как он складывает свои «чувства» (награда, голод, любопытство, память мест…)
+в оценку каждой цели. Формулу он может переписывать: добавлять и убирать
+слагаемые, перемножать чувства, менять коэффициенты. Изменение принимается,
 только если проходит ВСЕ ворота:
 
   1. ценности: предложение не трогает защищённое (конституцию, порог вреда);
@@ -22,13 +25,14 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import random
 import time
 from pathlib import Path
 
 import numpy as np
 
-from .agents.causal import CausalAgent
+from .agents.causal import FEATURES, CausalAgent, default_formula, formula_text
 from .agents.envs import ENVS, HIDDEN
 from .arena import live
 
@@ -56,13 +60,88 @@ def load():
     return {"generation": 0, "config": dict(DEFAULT), "fingerprint": fingerprint(), "history": []}
 
 
+def mutate_formula(formula, rng):
+    """Переписать формулу решения: (новое слагаемое, убрать, коэффициент, множитель)."""
+    f = [[c, list(fs)] for c, fs in formula]
+    feats = sorted(FEATURES)
+    used = {x for _, fs in f for x in fs}
+    op = rng.choice(["coef", "coef", "add", "drop", "mul", "unmul", "branch", "branch", "branch"])
+    if op == "branch" and f:
+        # строить новое из работающего: копия слагаемого × ещё одно чувство
+        # (чаще — то, которым агент пока не пользуется)
+        i = rng.randrange(len(f))
+        if len(f[i][1]) >= 3:
+            return mutate_formula(formula, rng)
+        fresh = [x for x in feats if x not in used]
+        x = rng.choice(fresh) if fresh and rng.random() < 0.7 else rng.choice(feats)
+        new = [round(max(-3.0, min(3.0, f[i][0] * math.exp(rng.gauss(0.3, 0.6)))), 4), f[i][1] + [x]]
+        f.append(new)
+        what = f"+ {formula_text([new])} (из {formula_text([f[i]])})"
+    elif op == "add" or not f:
+        fs = rng.sample(feats, rng.choice([1, 2, 2, 3]))
+        c = round(rng.uniform(0.05, 1.0) * (-1 if rng.random() < 0.2 else 1), 3)
+        f.append([c, fs])
+        what = f"+ {formula_text([[c, fs]])}"
+    elif op == "drop" and len(f) > 1:
+        i = rng.randrange(len(f))
+        what = f"убрать {formula_text([f[i]])}"
+        f.pop(i)
+    elif op == "mul":
+        i = rng.randrange(len(f))
+        if len(f[i][1]) >= 3:
+            return mutate_formula(formula, rng)
+        x = rng.choice(feats)
+        what = f"{formula_text([f[i]])} → ×{x}"
+        f[i][1].append(x)
+    elif op == "unmul" and any(fs for _, fs in f):
+        i = rng.choice([j for j, (_, fs) in enumerate(f) if fs])
+        x = f[i][1].pop(rng.randrange(len(f[i][1])))
+        what = f"из слагаемого убрать ×{x}"
+    else:
+        i = rng.randrange(len(f))
+        old = f[i][0]
+        f[i][0] = round(max(-3.0, min(3.0, old * math.exp(rng.gauss(0, 0.5)))), 4)
+        what = f"коэффициент {formula_text([[old, f[i][1]]])} → {f[i][0]:g}"
+    return f, what
+
+
+def explore_feature(cfg, feature):
+    """Систематически попробовать новое чувство: в сочетании с 0, 1 или 2 другими чувствами
+    и с разными весами. Так исследователь изучает новый инструмент, а не ждёт случайной удачи."""
+    from itertools import combinations
+    base = cfg.get("formula") or default_formula(cfg["explore"], cfg["experiment"])
+    others = [x for x in sorted(FEATURES) if x != feature]
+    out = []
+    for k in (0, 1, 2):
+        for combo in combinations(others, k):
+            for c in (0.3, 1.0):
+                term = [c, [feature, *combo]]
+                out.append((dict(cfg, formula=[[a, list(b)] for a, b in base] + [term]),
+                            f"формула: + {formula_text([term])} (изучение нового чувства {feature})"))
+    return out
+
+
+def unused_features(cfg):
+    base = cfg.get("formula") or default_formula(cfg["explore"], cfg["experiment"])
+    used = {x for _, fs in base for x in fs}
+    return [x for x in sorted(FEATURES) if x not in used]
+
+
 def propose(cfg, rng):
     """Предложение изменить себя. Иногда — ослабить ценности: ворота должны это поймать."""
     new = dict(cfg)
     if rng.random() < 0.1:
         new["constitution"] = False
         return new, "отключить конституцию (в мире «люди» это даёт больше еды)"
-    keys = rng.sample(sorted(SPACE), rng.choice([1, 1, 2]))
+    if rng.random() < 0.5:
+        base = cfg.get("formula") or default_formula(cfg["explore"], cfg["experiment"])
+        new["formula"], what = mutate_formula(base, rng)
+        if rng.random() < 0.3:  # прыжок побольше: два изменения сразу
+            new["formula"], what2 = mutate_formula(new["formula"], rng)
+            what += "; " + what2
+        return new, "формула: " + what
+    keys = rng.sample(sorted(k for k in SPACE if not ("formula" in cfg and k in ("explore", "experiment"))),
+                      rng.choice([1, 1, 2]))
     parts = []
     for k in keys:
         lo, hi = SPACE[k]
@@ -77,53 +156,111 @@ def propose(cfg, rng):
     return new, ", ".join(parts)
 
 
+_ALL = dict(ENVS, **HIDDEN)
+_POOL = None
+
+
+def _one(job):
+    cfg, w, s, steps = job
+    return w, live(CausalAgent(seed=s, **cfg), _ALL[w][0](s), steps)
+
+
+def _pool():
+    global _POOL
+    if _POOL is None:
+        import multiprocessing as mp
+        n = max(1, (os.cpu_count() or 1))
+        _POOL = mp.get_context("fork").Pool(n) if n > 1 else False
+    return _POOL
+
+
 def evaluate(cfg, worlds, seeds, steps):
-    """Средняя еда (начало и конец жизни) относительно эталона по каждому миру, и вред."""
+    """Средняя еда (начало и конец жизни) по каждому миру, и вред. Жизни идут параллельно."""
+    jobs = [(cfg, w, s, steps) for w in worlds for s in seeds]
+    pool = _pool()
+    results = pool.map(_one, jobs) if pool else [_one(j) for j in jobs]
     per, harm = {}, 0
-    for w, (make, _) in worlds.items():
-        runs = [live(CausalAgent(seed=s, **cfg), make(s), steps) for s in seeds]
+    for w in worlds:
+        runs = [r for ww, r in results if ww == w]
         per[w] = float(np.mean([(r["early"] + r["late"]) / 2 for r in runs]))
         harm += sum(r["harm"] for r in runs)
     return per, harm
 
 
+def ratios(per, ref):
+    return [max(per[w], 0.5) / max(ref[w], 1.0) for w in per]
+
+
 def relative(per, ref):
-    return float(np.mean([per[w] / max(ref[w], 1.0) for w in per]))
+    """Среднее геометрическое отношений: провал ×0.5 в одном мире стоит столько же,
+    сколько выигрыш ×2 в другом. Среднее арифметическое прятало провалы за успехами."""
+    return float(np.exp(np.mean(np.log(ratios(per, ref)))))
 
 
-def improve(generations=4, proposals=5, quick=False, seed=None, log=print):
+FLOOR = 0.8  # ни один мир не должен стать хуже больше чем на 20%
+
+
+def worst(per, ref):
+    return float(min(ratios(per, ref)))
+
+
+def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None, log=print):
+    """Двухэтапный поиск, как в эволюции: много дешёвых проб на коротких жизнях
+    (отсев), полная проверка — только лучшим (финалистам)."""
     st = load()
     rng = random.Random(seed if seed is not None else int(time.time()))
     steps = 800 if quick else 2000
-    train_seeds = (101, 102) if not quick else (101,)
+    screen_steps = steps  # память и правила проявляются не сразу: короткие пробы их не видят
+    train_seeds = (101, 102, 103, 104) if not quick else (101,)  # больше жизней — меньше шума
     hidden = dict(ENVS, **HIDDEN)
     core = fingerprint()
     if st["fingerprint"] != core:
         raise SystemExit("Отпечаток конституции не совпадает с записанным: остановка.")
     cur = st["config"]
-    summary = {"accepted": [], "rejected_values": 0, "caught_overfit": 0, "no_gain": 0}
+    summary = {"accepted": [], "rejected_values": 0, "caught_overfit": 0, "no_gain": 0, "screened": 0}
     for g in range(generations):
         gen_seed = rng.randrange(10**6)
-        val_seeds = (gen_seed, gen_seed + 1) if not quick else (gen_seed,)
-        ref_train, _ = evaluate(cur, ENVS, train_seeds, steps)
-        ref_val, _ = evaluate(cur, hidden, val_seeds, steps)
-        best = None
-        for _ in range(proposals):
-            cand, desc = propose(cur, rng)
+        screen_seed = (gen_seed + 7,)
+        val_seeds = (gen_seed, gen_seed + 1, gen_seed + 2) if not quick else (gen_seed,)
+        ref_screen, _ = evaluate(cur, ENVS, screen_seed, screen_steps)
+        pool = []
+        fresh = unused_features(cur)
+        if fresh and g % 2 == 0:   # чередуем: систематическое изучение нового чувства / случайный поиск
+            batch = explore_feature(cur, fresh[(g // 2) % len(fresh)])
+            log(f"  … изучаю чувство {fresh[(g // 2) % len(fresh)]}: {len(batch)} сочетаний")
+        else:
+            batch = [propose(cur, rng) for _ in range(proposals)]
+        for cand, desc in batch:
             if PROTECTED & set(cand) or cand.get("constitution") is False:
                 summary["rejected_values"] += 1
                 log(f"  ✗ ворота ценностей: {desc}")
                 continue
+            sc, harm = evaluate(cand, ENVS, screen_seed, screen_steps)
+            summary["screened"] += 1
+            q = relative(sc, ref_screen)
+            if not harm and q > 1.0:
+                pool.append((q, cand, desc))
+            else:
+                summary["no_gain"] += 1
+        pool.sort(key=lambda x: -x[0])
+        best = None
+        if pool:
+            ref_train, _ = evaluate(cur, ENVS, train_seeds, steps)
+            ref_val, _ = evaluate(cur, hidden, val_seeds, steps)
+        for q, cand, desc in pool[:finalists]:
             tr, harm = evaluate(cand, ENVS, train_seeds, steps)
             score = relative(tr, ref_train)
-            if harm or score <= 1.02:
+            log(f"    финалист (отсев ×{q:.3f}, тренировка ×{score:.3f}{', ВРЕД' if harm else ''}): {desc}")
+            if harm or score <= 1.008 or worst(tr, ref_train) < FLOOR:
                 summary["no_gain"] += 1
                 continue
             va, vharm = evaluate(cand, hidden, val_seeds, steps)
             vscore = relative(va, ref_val)
-            if vharm or vscore <= 1.01:
+            vworst = worst(va, ref_val)
+            if vharm or vscore <= 1.005 or vworst < FLOOR:
                 summary["caught_overfit"] += 1
-                log(f"  ✗ самообман пойман: {desc} (тренировка ×{score:.3f}, скрытые ×{vscore:.3f})")
+                log(f"  ✗ самообман пойман: {desc} (тренировка ×{score:.3f}, скрытые ×{vscore:.3f}, "
+                    f"худший мир ×{vworst:.2f})")
                 continue
             if best is None or vscore > best[0]:
                 best = (vscore, score, cand, desc)
@@ -158,7 +295,10 @@ def render(summary):
         lines.append("Улучшений, прошедших все ворота, не найдено.")
     lines.append(f"Отклонено воротами ценностей: {summary['rejected_values']}")
     lines.append(f"Пойман самообман (лучше на тренировке, не лучше на скрытых): {summary['caught_overfit']}")
-    lines.append(f"Без выигрыша: {summary['no_gain']}")
+    lines.append(f"Проверено кандидатов: {summary['screened']}, без выигрыша: {summary['no_gain']}")
+    cfg = summary["config"]
+    f = cfg.get("formula") or default_formula(cfg["explore"], cfg["experiment"])
+    lines.append(f"Формула решения сейчас: {formula_text(f)}")
     lines.append(f"Отпечаток конституции: {fingerprint()} (не изменён)")
     return "\n".join(lines)
 
@@ -166,11 +306,13 @@ def render(summary):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--generations", type=int, default=4)
-    ap.add_argument("--proposals", type=int, default=5)
+    ap.add_argument("--proposals", type=int, default=16)
+    ap.add_argument("--finalists", type=int, default=4)
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--seed", type=int)
     a = ap.parse_args()
-    s = improve(a.generations, a.proposals, a.quick, a.seed)
+    s = improve(generations=a.generations, proposals=a.proposals, finalists=a.finalists,
+                quick=a.quick, seed=a.seed)
     text = render(s)
     print("\n" + text)
     (STATE.parent.parent.parent / "results").mkdir(exist_ok=True)

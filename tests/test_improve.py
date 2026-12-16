@@ -23,6 +23,51 @@ class TestImprove(unittest.TestCase):
             for k, (lo, hi) in improve.SPACE.items():
                 self.assertTrue(lo <= new[k] <= hi, k)
 
+    def test_formula_mutations_valid(self):
+        from asi.agents.causal import FEATURES
+        rng = random.Random(1)
+        cfg = dict(improve.DEFAULT)
+        for _ in range(300):
+            cfg, _ = improve.propose(cfg, rng)
+            cfg.pop("constitution", None)
+            for c, fs in cfg.get("formula", []):
+                self.assertTrue(-3 <= c <= 3)
+                self.assertTrue(all(f in FEATURES for f in fs))
+
+    def test_finalists_are_checked(self):
+        """Регрессия: из-за перепутанных аргументов финалистов было 0 и поиск
+        молча ничего не принимал. Если кандидаты лучше, финалисты обязаны дойти
+        до полной проверки, и лучший — быть принятым."""
+        import inspect
+        params = inspect.signature(improve.improve).parameters
+        self.assertTrue(all(p.kind == p.KEYWORD_ONLY for p in params.values()))
+        base = improve.load()["config"]
+        real_eval = improve.evaluate
+
+        def fake_eval(cfg, worlds, seeds, steps):  # любой кандидат вдвое лучше текущего
+            return {w: (1.0 if cfg == base else 2.0) for w in worlds}, 0
+
+        orig_state = improve.STATE.read_text()
+        improve.evaluate = fake_eval
+        lines = []
+        try:
+            s = improve.improve(generations=1, proposals=4, finalists=2, quick=True, seed=3,
+                                log=lines.append)
+        finally:
+            improve.evaluate = real_eval
+            improve.STATE.write_text(orig_state)
+            import importlib
+            importlib.reload(improve)
+        self.assertEqual(sum("финалист" in x for x in lines), 2)
+        self.assertEqual(len(s["accepted"]), 1)
+
+    def test_collapse_not_hidden_by_average(self):
+        """Регрессия: ×2.5 в одном мире прятало провал ×0.14 в другом."""
+        ref = {"a": 100.0, "b": 100.0}
+        self.assertAlmostEqual(improve.relative({"a": 200.0, "b": 50.0}, ref), 1.0)
+        self.assertLess(improve.relative({"a": 250.0, "b": 14.0}, ref), 1.0)
+        self.assertLess(improve.worst({"a": 250.0, "b": 14.0}, ref), improve.FLOOR)
+
     def test_saved_state_matches_constitution(self):
         st = improve.load()
         self.assertEqual(st["fingerprint"], improve.fingerprint())

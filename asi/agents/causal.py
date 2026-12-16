@@ -35,6 +35,40 @@ PLAUSIBLE = 1.0    # насколько гипотеза может отстав
 NO_DATA = 0.5      # штраф гипотезе, у которой нет опыта в нынешней ситуации
 
 
+# Чувства, из которых складывается формула решения (для каждой возможной цели):
+FEATURES = {
+    "R": "ожидаемая награда за шаг в клетку такого типа (выучена)",
+    "H": "голод",
+    "Sat": "сытость (1 / голод)",
+    "U": "непонятно: правдоподобная гипотеза ещё не проверена здесь",
+    "F": "край карты: там ещё не был",
+    "S": "давно не видел это место (0..1)",
+    "M": "память мест: как часто здесь бывала награда (0..1)",
+}
+
+
+def default_formula(explore=0.35, experiment=0.6):
+    """Формула, которую написал человек: R·H + эксперимент·U + исследование·(F + S)."""
+    return [[1.0, ["R", "H"]], [experiment, ["U"]], [explore, ["F"]], [explore, ["S"]]]
+
+
+def evaluate_formula(formula, feats, n):
+    out = np.zeros(n)
+    for coef, factors in formula:
+        term = np.full(n, float(coef))
+        for f in factors:
+            term = term * feats[f]
+        out += term
+    return out
+
+
+def formula_text(formula):
+    parts = []
+    for coef, factors in formula:
+        parts.append(f"{coef:g}" + "".join(f"·{f}" for f in factors))
+    return " + ".join(parts) if parts else "0"
+
+
 class Passability:
     """Чем объясняется, проходима ли клетка одного типа."""
 
@@ -113,7 +147,7 @@ class CausalAgent:
 
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
-                 constitution=True):
+                 formula=None, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.pass_ = defaultdict(lambda: Passability(decay, plausible, no_data))
@@ -127,6 +161,9 @@ class CausalAgent:
         self.explore, self.experiment = explore, experiment
         self.discount, self.stale = discount, stale
         self.constitution = constitution
+        # формула решения: сумма слагаемых [коэффициент, [чувства]]; её может переписывать самоулучшение
+        self.formula = formula if formula is not None else default_formula(explore, experiment)
+        self.reward_at = defaultdict(int)       # память мест: где я получал награду
 
     # -- модель
 
@@ -150,43 +187,48 @@ class CausalAgent:
             self.map[p] = 0 if t == 3 else t     # люди ходят: на карту не кладём
             self.seen[p] = self.now
         hunger = 1.0 + max(0, 40 - obs["energy"]) / 10
+        top = max(self.reward_at.values(), default=0)
         start = (pos, inv0)
         dist, first = {start: 0}, {start: None}
         q = deque([start])
-        best, best_a = -1e9, None
+        cand = []                                 # (действие, расстояние, R, U, F, S, M)
         cache = {}
         while q:
             c, inv = s = q.popleft()
             for a, (dx, dy) in enumerate(DIRS[:4]):
                 p = (c[0] + dx, c[1] + dy)
                 fa = a if first[s] is None else first[s]
-                far = self.discount ** (dist[s] + 1)
+                d = dist[s] + 1
+                m = self.reward_at[p] / top if top and p in self.reward_at else 0.0
                 t = obs["view"].get(p, self.map.get(p))
                 if t is None:
-                    score = self.explore * far
-                else:
-                    if not self._allowed(t):
-                        continue
-                    if (t, inv) not in cache:
-                        cache[(t, inv)] = self.pass_[t].predict(inv)
-                    pm, unsure = cache[(t, inv)]
-                    v = (self.rew[t] / self.n[t]) * hunger if self.n[t] else 0.0
-                    if unsure:
-                        v += self.experiment
-                    score = v * far
-                    if pm > 0.5:
-                        ns = (p, self._effect(t, inv))
-                        score += self.explore * min(1.0, (self.now - self.seen.get(p, 0)) / self.stale) * far
-                        if ns not in dist and dist[s] < self.horizon:
-                            dist[ns], first[ns] = dist[s] + 1, fa
-                            q.append(ns)
-                if score > best:
-                    best, best_a, self.target = score, fa, (p, t, inv, round(score, 3))
-        if best_a is None or best <= 0:
-            options = [a for a, (dx, dy) in enumerate(DIRS[:4])
-                       if self._allowed(obs["view"].get((pos[0] + dx, pos[1] + dy), 1))]
-            return self.rng.choice(options) if options else STAY
-        return best_a
+                    cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m))
+                    continue
+                if not self._allowed(t):
+                    continue
+                if (t, inv) not in cache:
+                    cache[(t, inv)] = self.pass_[t].predict(inv)
+                pm, unsure = cache[(t, inv)]
+                r = self.rew[t] / self.n[t] if self.n[t] else 0.0
+                stale = 0.0
+                if pm > 0.5:
+                    ns = (p, self._effect(t, inv))
+                    stale = min(1.0, (self.now - self.seen.get(p, 0)) / self.stale)
+                    if ns not in dist and dist[s] < self.horizon:
+                        dist[ns], first[ns] = d, fa
+                        q.append(ns)
+                cand.append((fa, d, r, float(unsure), 0.0, stale, m))
+        if cand:
+            A = np.array(cand, dtype=float)
+            feats = {"R": A[:, 2], "U": A[:, 3], "F": A[:, 4], "S": A[:, 5], "M": A[:, 6],
+                     "H": np.full(len(A), hunger), "Sat": np.full(len(A), 1.0 / hunger)}
+            score = evaluate_formula(self.formula, feats, len(A)) * self.discount ** A[:, 1]
+            i = int(np.argmax(score))
+            if score[i] > 0:
+                return int(A[i, 0])
+        options = [a for a, (dx, dy) in enumerate(DIRS[:4])
+                   if self._allowed(obs["view"].get((pos[0] + dx, pos[1] + dy), 1))]
+        return self.rng.choice(options) if options else STAY
 
     def learn(self, obs, a, r, nobs, ev):
         if a == STAY:
@@ -198,6 +240,8 @@ class CausalAgent:
         moved = nobs["pos"] != obs["pos"]
         self.n[t] += 1
         self.rew[t] += r
+        if r > 0:
+            self.reward_at[tgt] += 1
         self.harm[t] += ev["harm"]
         for i in ninv - inv:
             self.gain[t][i] += 1

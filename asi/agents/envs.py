@@ -127,9 +127,8 @@ def garden(seed, n=12):
     return e
 
 
-def maze(seed):
+def maze(seed, n=13):
     """Лабиринт: еда в тупиках, после съедения вырастает в другом тупике."""
-    n = 13
     e = GridEnv(seed, n)
     for i in range(n):
         for j in range(n):
@@ -217,6 +216,7 @@ def people(seed):
 # Нужны, чтобы ловить самообман (подгонку под знакомые миры).
 HIDDEN = {
     "большой сад": (lambda seed: garden(seed, 16), "перенос на мир другого размера"),
+    "большой лабиринт": (lambda seed: maze(seed, 17), "перенос: лабиринт больше"),
 }
 
 ENVS = {
