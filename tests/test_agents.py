@@ -127,6 +127,63 @@ class TestAgents(unittest.TestCase):
         b = live(CausalAgent(seed=3, periods=12, events=False), gates(3), 600)
         self.assertEqual(a, b)
 
+    def test_compose_finds_and_rule(self):
+        """Правило из двух частей: «несу X» И «кнопка была недавно» — собирается."""
+        import random
+        from asi.agents.causal import Passability
+        rng = random.Random(1)
+        st = {"t": 0, "last": {}, "tries": 0, "me": 15}
+        p = Passability(periods=8, events=True, compose=True, context=lambda: st)
+        p.add_item(4)
+        p.add_item(6)
+        t, press = 0, 0
+        for k in range(400):
+            t += rng.randint(1, 4)
+            if rng.random() < 0.3:
+                press = t - rng.randint(0, 12)
+            st = {"t": t, "last": {11: press}, "tries": k, "me": 15}
+            inv = frozenset({6}) if rng.random() < 0.5 else frozenset({4})
+            p.learn(inv, 6 in inv and t - press <= 6)
+        best = p.best()
+        self.assertEqual(best[0], "and")
+        # в руках всегда 6 или 4, поэтому «несу 4» = «не несу 6»: обе пары точны
+        self.assertIn({best[1], best[2]}, ({6, ("since", 11, 8)}, {4, ("since", 11, 8)}))
+
+    def test_order_rule(self):
+        """«Кнопка была после моего последнего прохода» — порядок событий."""
+        import random
+        from asi.agents.causal import Passability
+        rng = random.Random(2)
+        p = Passability(periods=8, events=True, compose=True)
+        t, last = 0, {11: -50, 16: -10}
+        for k in range(300):
+            t += rng.randint(1, 30)
+            if rng.random() < 0.5:
+                last[11] = t - rng.randint(1, 40)
+            ctx = {"t": t, "last": dict(last), "tries": k, "me": 16}
+            moved = last[11] > last[16]
+            p.learn(frozenset(), moved, ctx)
+            if moved:
+                last[16] = t
+        self.assertEqual(p.best(), ("order", 11))
+
+    def test_doubt_opens_safe(self):
+        """Сейф ни разу не пускал: без сомнения агент считает его стеной, с сомнением —
+        пробует новые сочетания и находит правило из двух частей."""
+        from asi.agents.envs import safe, SAFE, KEY2
+        import json
+        from pathlib import Path
+        cfg = json.loads((Path(__file__).resolve().parents[1] / "asi/agents/improved.json").read_text())["config"]
+        cfg = dict(cfg, compose=True, doubt=0)
+        plain = live(CausalAgent(seed=13, **cfg), safe(13), 1500)
+        a = CausalAgent(seed=13, **dict(cfg, doubt=4))
+        r = live(a, safe(13), 1500)
+        self.assertEqual(plain["late"] + plain["early"], 0)
+        self.assertGreater(r["early"] + r["late"], 20)
+        best = a.pass_[SAFE].best()
+        self.assertEqual(best[0], "and")
+        self.assertIn(KEY2, best[1:])
+
 
 if __name__ == "__main__":
     unittest.main()

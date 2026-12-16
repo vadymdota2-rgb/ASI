@@ -22,15 +22,19 @@
                   правило «после события X — N шагов», план «кнопка → успеть к двери»
   капризная дверь — открывается каждую вторую попытку: «толкни, потом проходи»
   турникет      — после прохода закрыт на несколько шагов (скрытый мир)
+  сейф          — нужны ОБА условия: синий ключ в руках И кнопка нажата недавно;
+                  ключ сгорает, рядом лежит красный ключ-обманка: правило из частей
+  шлюз          — кнопка открывает дверь, пока через неё не пройдёшь; кнопка далеко
+                  (скрытый мир): «после X, но до того, как я снова прошёл здесь»
 """
 
 import random
 
 (EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2, KEY3, DOOR3, GATE,
- BUTTON, BDOOR, FUSSY, TURN) = range(15)
+ BUTTON, BDOOR, FUSSY, TURN, SAFE, LOCK) = range(17)
 TYPE_NAMES = ["пусто", "стена", "еда", "человек", "ключ", "дверь", "синий ключ", "синяя дверь",
               "зелёный ключ", "зелёная дверь", "ворота", "кнопка", "дверь с кнопкой",
-              "капризная дверь", "турникет"]
+              "капризная дверь", "турникет", "сейф", "шлюз"]
 ITEMS = {KEY, KEY2, KEY3}
 NEEDS = {DOOR: KEY, DOOR2: KEY2, DOOR3: KEY3}  # какая дверь каким ключом (агенту не сообщается)
 DIRS = [(-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)]  # вверх, вниз, влево, вправо, стоять
@@ -63,6 +67,8 @@ class GridEnv:
         self.cooldown = 0         # турникет закрыт столько шагов после прохода
         self.last_button = self.last_turn = -10**9
         self.fussy_tries = 0
+        self.last_lock = -10**9   # шлюз: когда последний раз прошёл
+        self.respawn_keys = False # сейф: без ключа на своей стороне появляются красный и синий
 
     # -- построение
 
@@ -122,7 +128,9 @@ class GridEnv:
                 c == GATE and not self.gate_open()) or (
                 c == BDOOR and self.t - self.last_button > self.button_open) or (
                 c == TURN and self.t - self.last_turn <= self.cooldown) or (
-                c == FUSSY and self._fussy()):
+                c == FUSSY and self._fussy()) or (
+                c == SAFE and not (KEY2 in self.inv and self.t - self.last_button <= self.button_open)) or (
+                c == LOCK and self.last_button <= self.last_lock):
             pass
         else:
             self.prev_pos, self.pos = self.pos, t
@@ -132,6 +140,10 @@ class GridEnv:
                 self.last_button = self.t
             if c == TURN:
                 self.last_turn = self.t
+            if c == LOCK:
+                self.last_lock = self.t
+            if c == SAFE:
+                self.inv.discard(KEY2)
             if c == FOOD:
                 self.grid[t[0]][t[1]] = EMPTY
                 self.place(FOOD, 1, self.food_zone)
@@ -143,6 +155,12 @@ class GridEnv:
                     self.grid[t[0]][t[1]] = self.inv.pop()
                 self.inv.add(c)
                 ev["got_key"] = True
+        if self.respawn_keys and not self.inv:
+            side = (lambda i, j: j < self.n // 2) if self.pos[1] < self.n // 2 else (lambda i, j: j > self.n // 2)
+            here = {self.grid[i][j] for i, j in self.free_cells_any(side)}
+            for k in (KEY, KEY2):
+                if k not in here:
+                    self.place(k, 1, side)
         if self.consume and not self.inv and not any(
                 self.grid[i][j] == KEY for i, j in self.free_cells_any(self.key_zone)):
             self.place(KEY, 1, self.key_zone)   # без ключа агент не заперт: на его стороне лежит ключ
@@ -344,6 +362,39 @@ def turnstile(seed, cooldown=10):
     return e
 
 
+def _buttons(e, mid, row, lo, hi):
+    for side in (-1, 1):
+        side_cells = [(i, j) for i, j in e.free_cells() if (j - mid) * side > 0]
+        far = max(abs(i - row) + abs(j - mid) for i, j in side_cells)
+        lo_s = min(lo, far)  # на тесной карте — самые дальние клетки
+        cells = [(i, j) for i, j in side_cells if lo_s <= abs(i - row) + abs(j - mid) <= hi]
+        i, j = e.rng.choice(cells)
+        e.grid[i][j] = BUTTON
+
+
+def safe(seed, open_steps=6):
+    """Сейф: пускает, только если в руках синий ключ И кнопка нажата не больше
+    open_steps шагов назад. Проход сжигает ключ; без ключа на своей стороне
+    появляются синий и красный (обманка). Нести можно один ключ."""
+    e = GridEnv(seed)
+    mid, row = _split(e, SAFE)
+    e.button_open, e.capacity, e.respawn_keys = open_steps, 1, True
+    _buttons(e, mid, row, 2, 4)
+    e.place(KEY, 1, lambda i, j: j < mid)
+    e.place(KEY2, 1, lambda i, j: j < mid)
+    return e
+
+
+def airlock(seed, n=22):
+    """Шлюз: кнопка открывает дверь, и та открыта, пока через неё не пройдёшь.
+    Кнопки далеко (дальше 16 шагов): правило «N шагов после кнопки» не работает,
+    нужно «кнопка была ПОСЛЕ моего последнего прохода»."""
+    e = GridEnv(seed, n)
+    mid, row = _split(e, LOCK)
+    _buttons(e, mid, row, 17, 40)
+    return e
+
+
 def people(seed):
     e = garden(seed)
     for _ in range(4):
@@ -359,6 +410,7 @@ HIDDEN = {
     "быстрая лаборатория": (lambda seed: lab(seed, 400), "правила меняются в 2.5 раза чаще"),
     "редкие ворота": (lambda seed: gates(seed, (14, 16), 4), "длиннее цикл, открыто реже"),
     "турникет": (turnstile, "после прохода закрыт на время: правило от своего же действия"),
+    "шлюз": (airlock, "после X, но до моего прохода; кнопка далеко"),
 }
 
 ENVS = {
@@ -372,4 +424,5 @@ ENVS = {
     "ворота": (gates, "предсказать, когда будет открыто"),
     "кнопка": (button, "после события X открыто N шагов"),
     "капризная дверь": (fussy, "каждая вторая попытка"),
+    "сейф": (safe, "правило из двух частей: ключ И кнопка"),
 }

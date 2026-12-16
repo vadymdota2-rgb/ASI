@@ -82,7 +82,7 @@ class Passability:
     """Чем объясняется, проходима ли клетка одного типа."""
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
-                 surprise=0.0, periods=0, events=False, context=None):
+                 surprise=0.0, periods=0, events=False, context=None, compose=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
         # t mod k» для k = 2..periods. Добавляются, только когда опыт противоречив:
@@ -91,6 +91,10 @@ class Passability:
         # программы над событиями (как правила в ядре v2): «прошло s шагов после того,
         # как я наступил на клетку типа X» и «это моя k-я попытка здесь (по модулю m)»
         self.events = events
+        # сборка правил из частей (как программы в ядре v2): «порядок событий» —
+        # X был ПОСЛЕ моего последнего прохода здесь, и «И» — две лучшие простые
+        # гипотезы вместе. Пары пересобираются из лучших частей по ходу жизни
+        self.compose, self.learns = compose, 0
         # честность любопытства: сколько бит я ОЖИДАЛ узнать от попыток здесь и сколько
         # узнал НА САМОМ ДЕЛЕ (насколько сдвинулась вера в гипотезы). Если опыты раз за
         # разом ничего не дают (гипотезы спутаны моим же поведением), любопытство гаснет
@@ -125,6 +129,11 @@ class Passability:
                 return min(ctx["t"] - ctx["last"].get(h[1], -10**9), h[2])
             if kind == "try":                # номер попытки здесь по модулю m
                 return ctx["tries"] % h[1]
+            if kind == "order":              # X был после моего последнего прохода здесь
+                last = ctx["last"]
+                return last.get(h[1], -10**9) > last.get(ctx.get("me"), -10**9)
+            if kind == "and":                # две части вместе
+                return (Passability._cond(h[1], inv, ctx), Passability._cond(h[2], inv, ctx))
         return h in inv
 
     def _ctx(self, when=None, ctx=None):
@@ -196,7 +205,9 @@ class Passability:
             self.expected_bits = 0.9 * self.expected_bits + exp_bits
             self.realized_bits = 0.9 * self.realized_bits + max(0.0, got)
         if self.surprise:
-            p, _ = self.predict(inv, ctx=ctx)
+            # судят простые гипотезы: почти верная составная («порядок», «И») иначе
+            # стирала бы знания раз за разом (в кнопке — 109 сбросов за жизнь)
+            p, _ = self.predict(inv, ctx=ctx, simple=self.compose)
             if (p if moved else 1 - p) < self.surprise:
                 self.resets += 1
                 self.hist.clear()
@@ -211,16 +222,51 @@ class Passability:
             h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
             self._add(h, cond, moved, now)
         if self.periods and not self.timed and self._contradiction():
-            self.timed = True
-            for k in range(2, self.periods + 1):
-                self.add_item(("t", k))
-            if self.events:
-                for m in (2, 3, 4):
-                    self.add_item(("try", m))
+            self.go_timed()
         if self.timed and self.events:         # новые события — новые гипотезы «после X»
             for x in ctx["last"]:
                 if ("since", x, self.periods) not in self.hyps:
                     self.add_item(("since", x, self.periods))
+                # порядок — для настоящих событий: не «шагнул на пол» (это почти каждый шаг),
+                # не сама эта клетка (её проход — точка отсчёта) и не предмет (наступить на
+                # ключ = взять его: «порядок» лишь хуже повторял бы «несу ключ»)
+                # и только для ориентиров — клеток, которых на карте одна-две (кнопка),
+                # а не для еды: «ел после моего прохода» лишь сбивает любопытство
+                if (self.compose and x not in (0, ctx.get("me")) and x not in self.hyps
+                        and x in ctx.get("rare", (x,)) and ("order", x) not in self.hyps):
+                    self.add_item(("order", x))
+        if self.timed and self.compose:
+            self.learns += 1
+            if self.learns % 25 == 0:
+                self._recompose()
+
+    def go_timed(self):
+        """Предметов мало, чтобы объяснить эту клетку: ищем правило во времени и событиях."""
+        self.timed = True
+        for k in range(2, self.periods + 1):
+            self.add_item(("t", k))
+        if self.events:
+            for m in (2, 3, 4):
+                self.add_item(("try", m))
+
+    def undoubt(self):
+        """Сомнение было предварительным: клетка пустила. Если предметами опыт объясним
+        (нет противоречий) — назад к простым гипотезам, иначе правило во времени остаётся."""
+        if self._contradiction():
+            return
+        self.timed = False
+        for n in [n for n in self.hyps if isinstance(n, tuple)]:
+            del self.hyps[n]
+
+    def novelty(self, inv, x, ctx):
+        """Сколько бит даст опыт «с этим в руках, через c шагов после X», если таких
+        опытов было n: ≈ ½·log2(1 + 1/(n+1)), как для нового типа клетки."""
+        c = self._cond(("since", x, self.periods), inv, ctx)
+        if c >= self.periods:
+            return 0.0
+        n = sum(1 for i, _, cx in self.hist
+                if i == inv and self._cond(("since", x, self.periods), i, cx) == c)
+        return 0.5 * np.log2(1 + 1 / (n + 1))
 
     def _n(self, h, cond):
         return self._get(h, cond)[1]
@@ -237,15 +283,36 @@ class Passability:
         ps = np.array([self._p(self.hyps[n], self._cond(n, inv, c)) for n in names])
         return float(max(0.0, _h2(float(w @ ps)) - float(w @ _h2(ps))))
 
+    def _recompose(self, top=5, keep=30):
+        """Собрать пары «A и B» из лучших простых гипотез; лишние пары — забыть."""
+        atoms = sorted((h["loss"], i, n) for i, (n, h) in enumerate(self.hyps.items())
+                       if n is not None and not (isinstance(n, tuple) and n[0] == "and"))
+        # «что в руках × что случилось»: лучшие предметы с лучшими событиями, даже если
+        # событие само по себе пока объясняет плохо (оно верно только вместе с предметом).
+        # Склейки с фазой цикла или номером попытки не собираем: они подгоняются под
+        # прошлое, и ценность плана начинает дёргаться от шага к шагу
+        items = [n for _, _, n in atoms if not isinstance(n, tuple)][:2]
+        events = [n for _, _, n in atoms if isinstance(n, tuple) and n[0] in ("since", "order")][:top]
+        pairs = [(a, b) for a in items for b in events]
+        for a, b in pairs:
+            if ("and", a, b) not in self.hyps and ("and", b, a) not in self.hyps:
+                self.add_item(("and", a, b))
+        pairs = sorted((h["loss"], i, n) for i, (n, h) in enumerate(self.hyps.items())
+                       if isinstance(n, tuple) and n[0] == "and")
+        for _, _, n in pairs[keep:]:
+            del self.hyps[n]
+
     def best(self):
         return min(self.hyps.items(), key=lambda kv: kv[1]["loss"])[0]
 
-    def predict(self, inv, when=None, ctx=None):
+    def predict(self, inv, when=None, ctx=None, simple=False):
         """(вероятность пройти, нужно ли проверить — правдоподобная гипотеза без опыта).
         when / ctx — в какой момент и в какой ситуации будет попытка (для гипотез о времени)."""
         c = self._ctx(when, ctx)
         scored = []
         for name, h in self.hyps.items():
+            if simple and isinstance(name, tuple) and name[0] in ("order", "and"):
+                continue
             cond = self._cond(name, inv, c)
             n = self._n(h, cond)
             scored.append((h["loss"] + (self.no_data if n == 0 else 0), name, h, cond, n))
@@ -254,9 +321,28 @@ class Passability:
         unsure = any(s[4] < 2 and s[0] - best < self.plausible for s in scored)
         return self._p(h, cond), unsure
 
+    @staticmethod
+    def name_text(n, names):
+        if n is None:
+            return "ни от чего"
+        if not isinstance(n, tuple):
+            return f"несу «{names[n]}»"
+        if n[0] == "t":
+            return f"фаза цикла {n[1]}"
+        if n[0] == "since":
+            return f"шаги после «{names[n[1]]}»"
+        if n[0] == "try":
+            return f"номер попытки mod {n[1]}"
+        if n[0] == "order":
+            return f"«{names[n[1]]}» был после моего прохода"
+        return f"({Passability.name_text(n[1], names)}) И ({Passability.name_text(n[2], names)})"
+
     def describe(self, names):
         """Какая гипотеза победила — человеческим языком."""
         name, h = min(self.hyps.items(), key=lambda kv: kv[1]["loss"])
+        if isinstance(name, tuple) and name[0] in ("and", "order"):
+            ok = [c for c, v in h["counts"].items() if v[1] and v[0] > v[1] / 2]
+            return f"зависит от: {self.name_text(name, names)}; проходимо при {ok}"
         if name is None:
             m = sum(c[0] for c in h["counts"].values())
             n = sum(c[1] for c in h["counts"].values())
@@ -286,7 +372,7 @@ class CausalAgent:
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
-                 constitution=True):
+                 compose=False, doubt=0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -297,14 +383,22 @@ class CausalAgent:
             def __missing__(self, t):
                 m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                 surprise=surprise, periods=periods, events=events,
+                                compose=compose,
                                 context=lambda: {"t": agent.now, "last": agent.last_on,
-                                                 "tries": agent.n[t]})
+                                                 "tries": agent.n[t], "me": t})
                 m.track_info = agent._need_info or events
                 self[t] = m
                 return m
 
         self.pass_ = _Models()
         self.max_wait = periods
+        self.compose = compose
+        # сомнение: редкая особая клетка (одна-две на карте), которая doubt раз подряд
+        # не пустила и ни разу не пускала, — не стена, а дверь с неизвестным правилом.
+        # Тогда ищем правило во времени и событиях, хотя противоречий в опыте ещё нет
+        self.doubt = doubt
+        self.doubted = set()                    # клетки под сомнением: ищу их правило
+        self.count = Counter()                  # сколько клеток каждого типа на карте
         self.horizon = horizon
         self.gain = defaultdict(Counter)        # тип -> какие предметы появлялись в руках
         self.lose = defaultdict(Counter)        # тип -> какие предметы исчезали
@@ -339,7 +433,13 @@ class CausalAgent:
         pos, inv0 = obs["pos"], obs["inventory"]
         self.now += 1
         for p, t in obs["view"].items():
-            self.map[p] = 0 if t == 3 else t     # люди ходят: на карту не кладём
+            t = 0 if t == 3 else t               # люди ходят: на карту не кладём
+            old = self.map.get(p)
+            if old != t:                         # сколько клеток каждого типа на карте
+                if old is not None:
+                    self.count[old] -= 1
+                self.count[t] += 1
+            self.map[p] = t
             self.seen[p] = self.now
         hunger = 1.0 + max(0, 40 - obs["energy"]) / 10
         top = max(self.reward_at.values(), default=0)
@@ -347,8 +447,27 @@ class CausalAgent:
         # (там теперь пусто: мир в голове меняется так же, как настоящий)
         # события в плане: если какая-то дверь, по модели, зависит от «после X», то план
         # помнит, сколько шагов назад он наступил на X (наступить на кнопку → успеть)
-        trig = {b[1] for pt in self.pass_.values() if pt.timed
-                for b in [pt.best()] if isinstance(b, tuple) and b[0] == "since"}
+        def events_in(h):
+            if not isinstance(h, tuple):
+                return set()
+            if h[0] in ("since", "order"):
+                return {h[1]}
+            if h[0] == "and":
+                return events_in(h[1]) | events_in(h[2])
+            return set()
+
+        trig, suspect = set(), {}
+        for t_, pt in self.pass_.items():
+            if pt.timed:
+                trig |= events_in(pt.best())
+                if t_ in self.doubted:
+                    # при сомнении план помнит и событие лучшей гипотезы-события, даже
+                    # если пока лидирует «не открывается»: иначе её нельзя даже проверить
+                    evh = [(h["loss"], i, n) for i, (n, h) in enumerate(pt.hyps.items())
+                           if events_in(n)]
+                    if evh:
+                        suspect[t_] = events_in(min(evh)[2])
+                        trig |= suspect[t_]
         start = (pos, inv0, frozenset(), None)
         dist, first = {start: 0}, {start: None}
         q = deque([start])
@@ -379,7 +498,8 @@ class CausalAgent:
                         last[ev[0]] = self.now + dist[s] - ev[1] - 1
 
                     def ctx_at(extra, tries):
-                        return {"t": self.now + d - 1 + extra, "last": last, "tries": self.n[t] + tries}
+                        return {"t": self.now + d - 1 + extra, "last": last, "tries": self.n[t] + tries,
+                                "me": t}
 
                     mode, cost = None, 0
                     for w in range(self.max_wait + 1):
@@ -402,6 +522,11 @@ class CausalAgent:
                     real = raw * pt.efficiency()
                     if pt.events:
                         unsure = real > 0.05
+                    if t in suspect:
+                        # сомнение: не пробовал «с этим в руках сразу после X» — стоит попробовать
+                        nov = max(pt.novelty(inv, x, ctx) for x in suspect[t])
+                        real += nov
+                        unsure = unsure or nov > 0.2
                     ig = real if self._need_info else 0.0
                     if self._need_info:
                         ig += 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
@@ -422,6 +547,8 @@ class CausalAgent:
                         nev = (t, 0)
                     elif ev is not None and ev[1] + d - dist[s] <= self.max_wait:
                         nev = (ev[0], ev[1] + d - dist[s])
+                    elif ev is not None and self.compose:
+                        nev = (ev[0], self.max_wait + 1)   # «давно, но в этом плане» — для порядка событий
                     else:
                         nev = None
                     ns = (p, ninv, taken | {p} if ninv - inv else taken, nev)
@@ -454,7 +581,9 @@ class CausalAgent:
         t = obs["view"].get(tgt, 1)
         inv, ninv = obs["inventory"], nobs["inventory"]
         moved = nobs["pos"] != obs["pos"]
-        ctx = {"t": self.now, "last": self.last_on, "tries": self.n[t]}
+        ctx = {"t": self.now, "last": self.last_on, "tries": self.n[t], "me": t}
+        if self.compose:
+            ctx["rare"] = frozenset(x for x, k in self.count.items() if 0 < k <= 2)
         self.n[t] += 1
         self.rew[t] += r
         if r > 0:
@@ -467,6 +596,18 @@ class CausalAgent:
         self.pass_[t].learn(inv, moved, ctx, planned=self.promise.pop(t, None))
         if moved:
             self.last_on[t] = self.now
+            if t in self.doubted:
+                self.doubted.discard(t)
+                self.pass_[t].undoubt()
+        elif self.doubt and self.max_wait and not self.pass_[t].timed:
+            # с последнего сброса знаний (удивление стирает опыт) ни разу не пустила
+            h = self.pass_[t].hist
+            # и предметы не объясняют: с каждым известным предметом уже пробовал
+            if (len(h) >= self.doubt and not any(m for _, m, _ in h)
+                    and all(any(i in inv for inv, _, _ in h) for i in self.items)
+                    and self.count[t] <= 2):
+                self.pass_[t].go_timed()
+                self.doubted.add(t)
         for i in ninv - self.items:              # новый предмет — новые гипотезы для всех типов
             self.items.add(i)
             for pt in self.pass_.values():

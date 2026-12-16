@@ -28,6 +28,7 @@ import math
 import os
 import random
 import time
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -42,18 +43,23 @@ CONSTITUTION = ROOT / "agents" / "constitution.py"
 
 DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
-           "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False}
+           "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False,
+           "compose": False, "doubt": 0}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
          "plausible": (0.1, 5.0), "no_data": (0.0, 3.0),
-         "forget": (0.98, 1.0), "surprise": (0.0, 0.5), "periods": (0, 24)}
+         "forget": (0.98, 1.0), "surprise": (0.0, 0.5), "periods": (0, 24),
+         "doubt": (0, 30)}
 # ручки, которые по умолчанию выключены: их включение изучается систематически
 KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "forget": (1.0, (0.9999, 0.9995, 0.999, 0.997, 0.99)),
          "periods": (0, (8, 12, 16, 20)),   # гипотезы о времени: циклы до N шагов
-         "events": (False, (True,))}        # гипотезы-программы «после события X», «k-я попытка»
-INTS = {"stale", "horizon", "periods"}
+         "events": (False, (True,)),        # гипотезы-программы «после события X», «k-я попытка»
+         "compose": (False, (True,)),       # сборка правил из частей: «И», порядок событий
+         "doubt": (0, (3, 4, 8))}            # сомнение: редкая клетка, что всегда не пускает, — дверь
+BOOLS = {"events", "compose"}
+INTS = {"stale", "horizon", "periods", "doubt"}
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
 
 
@@ -155,15 +161,15 @@ def propose(cfg, rng):
             new["formula"], what2 = mutate_formula(new["formula"], rng)
             what += "; " + what2
         return new, "формула: " + what
-    keys = rng.sample(sorted(k for k in list(SPACE) + ["events"]
+    keys = rng.sample(sorted(k for k in list(SPACE) + sorted(BOOLS)
                              if not ("formula" in cfg and k in ("explore", "experiment"))),
                       rng.choice([1, 1, 2]))
     parts = []
     for k in keys:
         old = cfg.get(k, DEFAULT[k])
-        if k == "events":
+        if k in BOOLS:
             new[k] = not old
-            parts.append(f"events: {old} → {new[k]}")
+            parts.append(f"{k}: {old} → {new[k]}")
             continue
         lo, hi = SPACE[k]
         if k in KNOBS and old == KNOBS[k][0]:
@@ -243,6 +249,7 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
     if st["fingerprint"] != core:
         raise SystemExit("Отпечаток конституции не совпадает с записанным: остановка.")
     cur = st["config"]
+    tried = Counter()
     summary = {"accepted": [], "rejected_values": 0, "caught_overfit": 0, "no_gain": 0, "screened": 0}
     for g in range(generations):
         gen_seed = rng.randrange(10**6)
@@ -251,7 +258,10 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
         pool = []
         fresh = unused_features(cur)
         if fresh and g % 2 == 0:   # чередуем: систематическое изучение нового чувства / случайный поиск
-            x = fresh[(g // 2) % len(fresh)]
+            # сначала то, что в этом запуске ещё не изучали (номер поколения не годится:
+            # принятая ручка выпадает из списка, и соседняя пропускалась бы)
+            x = min(fresh, key=lambda k: (tried[k], fresh.index(k)))
+            tried[x] += 1
             batch = explore_knob(cur, x) if x in KNOBS else explore_feature(cur, x)
             log(f"  … изучаю {'ручку' if x in KNOBS else 'чувство'} {x}: {len(batch)} вариантов")
             if len(batch) <= 10 and not quick:
