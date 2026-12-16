@@ -1,14 +1,14 @@
 {
- "generation": 2,
+ "generation": 4,
  "config": {
   "explore": 0.35,
   "experiment": 0.6,
-  "discount": 0.9133,
+  "discount": 0.8,
   "stale": 107,
   "horizon": 60,
   "decay": 0.98,
   "plausible": 1.0,
-  "no_data": 0.5,
+  "no_data": 0.3544,
   "formula": [
    [
     1.0,
@@ -42,6 +42,13 @@
      "S",
      "Sat"
     ]
+   ],
+   [
+    0.3,
+    [
+     "N",
+     "M"
+    ]
    ]
   ]
  },
@@ -60,6 +67,20 @@
    "change": "формула: + 1·M·S·Sat (изучение нового чувства M)",
    "train_gain": 1.067,
    "hidden_gain": 1.063
+  },
+  {
+   "generation": 3,
+   "time": "2026-12-16 04:08",
+   "change": "discount: 0.9133 → 0.8, no_data: 0.5 → 0.3544",
+   "train_gain": 1.02,
+   "hidden_gain": 1.032
+  },
+  {
+   "generation": 4,
+   "time": "2026-12-16 04:16",
+   "change": "формула: + 0.3·N·M (изучение нового чувства N)",
+   "train_gain": 1.013,
+   "hidden_gain": 1.013
   }
  ]
 }

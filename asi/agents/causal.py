@@ -44,7 +44,16 @@ FEATURES = {
     "F": "край карты: там ещё не был",
     "S": "давно не видел это место (0..1)",
     "M": "память мест: как часто здесь бывала награда (0..1)",
+    "I": "сколько я узнаю: ожидаемая информация от шага сюда, биты "
+         "(о том, какая гипотеза верна, + о том, как ведёт себя этот тип клетки)",
+    "N": "новизна типа клетки: как мало я на такие наступал (1/√(1+n))",
+    "P": "вероятность пройти сюда (по лучшей гипотезе)",
 }
+
+
+def _h2(p):
+    p = np.clip(p, 1e-9, 1 - 1e-9)
+    return -(p * np.log2(p) + (1 - p) * np.log2(1 - p))
 
 
 def default_formula(explore=0.35, experiment=0.6):
@@ -117,6 +126,17 @@ class Passability:
     def _n(self, h, cond):
         return h["counts"][cond][1] if cond in h["counts"] else 0
 
+    def info_gain(self, inv):
+        """Сколько бит о том, какая гипотеза верна, даст попытка пройти с этим в руках.
+        Это взаимная информация исхода и гипотезы: H(смесь) − среднее H(гипотез).
+        Большая, когда правдоподобные гипотезы предсказывают разное."""
+        names = list(self.hyps)
+        loss = np.array([self.hyps[n]["loss"] for n in names])
+        w = np.exp(-(loss - loss.min()))
+        w /= w.sum()
+        ps = np.array([self._p(self.hyps[n], self._cond(n, inv)) for n in names])
+        return float(max(0.0, _h2(float(w @ ps)) - float(w @ _h2(ps))))
+
     def predict(self, inv):
         """(вероятность пройти, нужно ли проверить — правдоподобная гипотеза без опыта)."""
         scored = []
@@ -164,6 +184,7 @@ class CausalAgent:
         # формула решения: сумма слагаемых [коэффициент, [чувства]]; её может переписывать самоулучшение
         self.formula = formula if formula is not None else default_formula(explore, experiment)
         self.reward_at = defaultdict(int)       # память мест: где я получал награду
+        self._need_info = any("I" in fs for _, fs in self.formula)   # считать I, только если нужно
 
     # -- модель
 
@@ -191,7 +212,7 @@ class CausalAgent:
         start = (pos, inv0)
         dist, first = {start: 0}, {start: None}
         q = deque([start])
-        cand = []                                 # (действие, расстояние, R, U, F, S, M)
+        cand = []                                 # (действие, расстояние, R, U, F, S, M, I, N, P)
         cache = {}
         while q:
             c, inv = s = q.popleft()
@@ -202,13 +223,18 @@ class CausalAgent:
                 m = self.reward_at[p] / top if top and p in self.reward_at else 0.0
                 t = obs["view"].get(p, self.map.get(p))
                 if t is None:
-                    cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m))
+                    cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5))
                     continue
                 if not self._allowed(t):
                     continue
                 if (t, inv) not in cache:
-                    cache[(t, inv)] = self.pass_[t].predict(inv)
-                pm, unsure = cache[(t, inv)]
+                    ig = 0.0
+                    if self._need_info:
+                        # о гипотезах (спор между ними) + о самом типе клетки: один опыт
+                        # над n прежними даёт ≈ ½·log2(1 + 1/(n+1)) бит о его вероятностях
+                        ig = self.pass_[t].info_gain(inv) + 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
+                    cache[(t, inv)] = (*self.pass_[t].predict(inv), ig)
+                pm, unsure, ig = cache[(t, inv)]
                 r = self.rew[t] / self.n[t] if self.n[t] else 0.0
                 stale = 0.0
                 if pm > 0.5:
@@ -217,10 +243,12 @@ class CausalAgent:
                     if ns not in dist and dist[s] < self.horizon:
                         dist[ns], first[ns] = d, fa
                         q.append(ns)
-                cand.append((fa, d, r, float(unsure), 0.0, stale, m))
+                cand.append((fa, d, r, float(unsure), 0.0, stale, m, ig,
+                             1.0 / np.sqrt(1 + self.n[t]), pm))
         if cand:
             A = np.array(cand, dtype=float)
             feats = {"R": A[:, 2], "U": A[:, 3], "F": A[:, 4], "S": A[:, 5], "M": A[:, 6],
+                     "I": A[:, 7], "N": A[:, 8], "P": A[:, 9],
                      "H": np.full(len(A), hunger), "Sat": np.full(len(A), 1.0 / hunger)}
             score = evaluate_formula(self.formula, feats, len(A)) * self.discount ** A[:, 1]
             i = int(np.argmax(score))
