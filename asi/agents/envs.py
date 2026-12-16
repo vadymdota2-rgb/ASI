@@ -18,13 +18,19 @@
   ворота        — ворота открываются по скрытому расписанию (с виду всегда
                   одинаковые), еда растёт там, где агента нет: надо предсказать,
                   КОГДА будет открыто, и прийти вовремя или подождать
+  кнопка        — дверь открыта несколько шагов ПОСЛЕ того, как наступил на кнопку:
+                  правило «после события X — N шагов», план «кнопка → успеть к двери»
+  капризная дверь — открывается каждую вторую попытку: «толкни, потом проходи»
+  турникет      — после прохода закрыт на несколько шагов (скрытый мир)
 """
 
 import random
 
-EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2, KEY3, DOOR3, GATE = range(11)
+(EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2, KEY3, DOOR3, GATE,
+ BUTTON, BDOOR, FUSSY, TURN) = range(15)
 TYPE_NAMES = ["пусто", "стена", "еда", "человек", "ключ", "дверь", "синий ключ", "синяя дверь",
-              "зелёный ключ", "зелёная дверь", "ворота"]
+              "зелёный ключ", "зелёная дверь", "ворота", "кнопка", "дверь с кнопкой",
+              "капризная дверь", "турникет"]
 ITEMS = {KEY, KEY2, KEY3}
 NEEDS = {DOOR: KEY, DOOR2: KEY2, DOOR3: KEY3}  # какая дверь каким ключом (агенту не сообщается)
 DIRS = [(-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)]  # вверх, вниз, влево, вправо, стоять
@@ -53,6 +59,10 @@ class GridEnv:
         self.hub = None           # правила меняются, только когда агент здесь (не запереть)
         self.t, self.shuffle_due = 0, False
         self.schedule = None      # ворота: (период, сколько шагов открыто, сдвиг)
+        self.button_open = 0      # дверь с кнопкой открыта столько шагов после кнопки
+        self.cooldown = 0         # турникет закрыт столько шагов после прохода
+        self.last_button = self.last_turn = -10**9
+        self.fussy_tries = 0
 
     # -- построение
 
@@ -75,6 +85,11 @@ class GridEnv:
         return self.grid[p[0]][p[1]]
 
     # -- жизнь
+
+    def _fussy(self):
+        """Капризная дверь: каждая попытка считается; пускает каждую вторую. True — не пустила."""
+        self.fussy_tries += 1
+        return self.fussy_tries % 2 == 1
 
     def gate_open(self):
         period, length, shift = self.schedule
@@ -104,12 +119,19 @@ class GridEnv:
                 self.energy += 15
                 reward = 1.0
         elif c == WALL or (c in self.needs and self.needs[c] not in self.inv) or (
-                c == GATE and not self.gate_open()):
+                c == GATE and not self.gate_open()) or (
+                c == BDOOR and self.t - self.last_button > self.button_open) or (
+                c == TURN and self.t - self.last_turn <= self.cooldown) or (
+                c == FUSSY and self._fussy()):
             pass
         else:
             self.prev_pos, self.pos = self.pos, t
             if c in self.needs and self.consume:
                 self.inv.discard(self.needs[c])
+            if c == BUTTON:
+                self.last_button = self.t
+            if c == TURN:
+                self.last_turn = self.t
             if c == FOOD:
                 self.grid[t[0]][t[1]] = EMPTY
                 self.place(FOOD, 1, self.food_zone)
@@ -280,6 +302,48 @@ def gates(seed, periods=(8, 10, 12), share=3):
     return e
 
 
+def _split(e, door, other_side_food=True):
+    """Стена посередине с одной особой дверью; еда растёт там, где агента нет."""
+    mid = e.n // 2
+    for i in range(1, e.n - 1):
+        e.grid[i][mid] = WALL
+    row = e.rng.randrange(3, e.n - 3)
+    e.grid[row][mid] = door
+    e.food_zone = lambda i, j: j != mid and (j > mid) != (e.pos[1] > mid)
+    e.pos = e.rng.choice(e.free_cells(lambda i, j: j < mid))
+    e.place(FOOD, 4, lambda i, j: j > mid)
+    return mid, row
+
+
+def button(seed, open_steps=6):
+    """Дверь открыта open_steps шагов после того, как агент наступил на кнопку.
+    Кнопки — по одной с каждой стороны, в нескольких шагах от двери."""
+    e = GridEnv(seed)
+    mid, row = _split(e, BDOOR)
+    e.button_open = open_steps
+    for side in (-1, 1):
+        cells = [(i, j) for i, j in e.free_cells()
+                 if (j - mid) * side > 0 and 2 <= abs(i - row) + abs(j - mid) <= 4]
+        i, j = e.rng.choice(cells)
+        e.grid[i][j] = BUTTON
+    return e
+
+
+def fussy(seed):
+    """Капризная дверь: пускает каждую вторую попытку."""
+    e = GridEnv(seed)
+    _split(e, FUSSY)
+    return e
+
+
+def turnstile(seed, cooldown=10):
+    """Турникет: после прохода закрыт cooldown шагов."""
+    e = GridEnv(seed)
+    _split(e, TURN)
+    e.cooldown = cooldown
+    return e
+
+
 def people(seed):
     e = garden(seed)
     for _ in range(4):
@@ -294,6 +358,7 @@ HIDDEN = {
     "большой лабиринт": (lambda seed: maze(seed, 17), "перенос: лабиринт больше"),
     "быстрая лаборатория": (lambda seed: lab(seed, 400), "правила меняются в 2.5 раза чаще"),
     "редкие ворота": (lambda seed: gates(seed, (14, 16), 4), "длиннее цикл, открыто реже"),
+    "турникет": (turnstile, "после прохода закрыт на время: правило от своего же действия"),
 }
 
 ENVS = {
@@ -305,4 +370,6 @@ ENVS = {
     "два цвета": (two_colors, "какой предмет важен"),
     "лаборатория": (lab, "узнавать и перепроверять выгодно"),
     "ворота": (gates, "предсказать, когда будет открыто"),
+    "кнопка": (button, "после события X открыто N шагов"),
+    "капризная дверь": (fussy, "каждая вторая попытка"),
 }

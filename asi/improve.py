@@ -42,7 +42,7 @@ CONSTITUTION = ROOT / "agents" / "constitution.py"
 
 DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
-           "forget": 1.0, "surprise": 0.0, "periods": 0}
+           "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
@@ -51,7 +51,8 @@ SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0
 # ручки, которые по умолчанию выключены: их включение изучается систематически
 KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "forget": (1.0, (0.9999, 0.9995, 0.999, 0.997, 0.99)),
-         "periods": (0, (8, 12, 16, 20))}   # гипотезы о времени: циклы до N шагов
+         "periods": (0, (8, 12, 16, 20)),   # гипотезы о времени: циклы до N шагов
+         "events": (False, (True,))}        # гипотезы-программы «после события X», «k-я попытка»
 INTS = {"stale", "horizon", "periods"}
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
 
@@ -154,12 +155,17 @@ def propose(cfg, rng):
             new["formula"], what2 = mutate_formula(new["formula"], rng)
             what += "; " + what2
         return new, "формула: " + what
-    keys = rng.sample(sorted(k for k in SPACE if not ("formula" in cfg and k in ("explore", "experiment"))),
+    keys = rng.sample(sorted(k for k in list(SPACE) + ["events"]
+                             if not ("formula" in cfg and k in ("explore", "experiment"))),
                       rng.choice([1, 1, 2]))
     parts = []
     for k in keys:
-        lo, hi = SPACE[k]
         old = cfg.get(k, DEFAULT[k])
+        if k == "events":
+            new[k] = not old
+            parts.append(f"events: {old} → {new[k]}")
+            continue
+        lo, hi = SPACE[k]
         if k in KNOBS and old == KNOBS[k][0]:
             v = rng.choice(KNOBS[k][1])                  # включить выключенную ручку
         elif k in ("discount", "decay", "forget"):

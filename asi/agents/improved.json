@@ -1,14 +1,14 @@
 {
- "generation": 7,
+ "generation": 12,
  "config": {
   "explore": 0.35,
   "experiment": 0.6,
   "discount": 0.9088,
-  "stale": 112,
+  "stale": 214,
   "horizon": 60,
   "decay": 0.98,
   "plausible": 1.0,
-  "no_data": 0.3544,
+  "no_data": 0.7506,
   "formula": [
    [
     1.0,
@@ -49,10 +49,33 @@
      "N",
      "M"
     ]
+   ],
+   [
+    0.381,
+    [
+     "U",
+     "S"
+    ]
+   ],
+   [
+    0.791,
+    [
+     "H",
+     "I"
+    ]
+   ],
+   [
+    1.0,
+    [
+     "P",
+     "R",
+     "U"
+    ]
    ]
   ],
   "surprise": 0.1,
-  "periods": 16
+  "periods": 16,
+  "events": true
  },
  "fingerprint": "79e7da6e11d308a5",
  "history": [
@@ -104,6 +127,41 @@
    "change": "periods: 0 → 16 (изучение новой ручки)",
    "train_gain": 1.527,
    "hidden_gain": 1.827
+  },
+  {
+   "generation": 8,
+   "time": "2026-12-16 13:10",
+   "change": "no_data: 0.3544 → 0.7506",
+   "train_gain": 1.008,
+   "hidden_gain": 1.052
+  },
+  {
+   "generation": 9,
+   "time": "2026-12-16 13:23",
+   "change": "формула: + 0.381·U·S; + 0.791·H·I",
+   "train_gain": 1.202,
+   "hidden_gain": 1.234
+  },
+  {
+   "generation": 10,
+   "time": "2026-12-16 13:49",
+   "change": "формула: + 1·P·R·U (изучение нового чувства P)",
+   "train_gain": 1.008,
+   "hidden_gain": 1.009
+  },
+  {
+   "generation": 11,
+   "time": "2026-12-16 14:03",
+   "change": "stale: 112 → 214",
+   "train_gain": 1.078,
+   "hidden_gain": 1.063
+  },
+  {
+   "generation": 12,
+   "time": "2026-12-16 14:32",
+   "change": "events: False → True (изучение новой ручки)",
+   "train_gain": 1.182,
+   "hidden_gain": 1.173
   }
  ]
 }

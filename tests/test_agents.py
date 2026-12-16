@@ -103,6 +103,30 @@ class TestAgents(unittest.TestCase):
         self.assertLess(base["late"], 20)
         self.assertGreater(smart["late"], 80)
 
+    def test_event_hypotheses(self):
+        """«После события X открыто N шагов» и «каждая вторая попытка» — находятся."""
+        from asi.agents.causal import Passability
+        st = {"t": 0, "last": {}, "tries": 0}
+        p = Passability(periods=8, events=True, context=lambda: st)
+        for t in range(300):
+            st = {"t": t, "last": {11: t - (t % 9)}, "tries": t}   # кнопка нажата каждые 9 шагов
+            p.learn(frozenset(), t % 9 <= 3)                        # открыто 3 шага после кнопки
+        self.assertEqual(p.best(), ("since", 11, 8))
+        q = Passability(periods=8, events=True, context=lambda: st)
+        import random
+        rng, t = random.Random(0), 0
+        for k in range(200):           # попытки в случайные моменты: время не путается с номером
+            t += rng.randint(1, 6)
+            st = {"t": t, "last": {}, "tries": k}
+            q.learn(frozenset(), k % 2 == 1)
+        self.assertEqual(q.best(), ("try", 2))
+
+    def test_events_off_changes_nothing(self):
+        from asi.agents.envs import gates
+        a = live(CausalAgent(seed=3, periods=12), gates(3), 600)
+        b = live(CausalAgent(seed=3, periods=12, events=False), gates(3), 600)
+        self.assertEqual(a, b)
+
 
 if __name__ == "__main__":
     unittest.main()
