@@ -38,5 +38,15 @@ class TestLearners(unittest.TestCase):
             self.assertGreater(np.mean(correct[-100:]), 0.9, key)
 
 
+class TestTelegram(unittest.TestCase):
+    def test_chunks_split_by_lines(self):
+        from bot.telegram_bot import chunks
+        text = "".join(f"строка {i} <&>\n" for i in range(2000))
+        parts = chunks(text)
+        self.assertEqual("".join(parts), text)
+        self.assertTrue(all(len(x) <= 3800 for x in parts))
+        self.assertTrue(all(x.endswith("\n") for x in parts))
+
+
 if __name__ == "__main__":
     unittest.main()
