@@ -12,14 +12,18 @@
                   за ключом надо идти РАДИ двери (цепочка причин)
   два цвета     — красный ключ открывает только красную дверь, синий — синюю:
                   нужно понять, КАКОЙ предмет важен
+  лаборатория   — три ключа, три двери, какой ключ какую открывает — случайно
+                  (цвета обманывают), в руках только один ключ, и правила
+                  меняются посреди жизни: выгодно узнавать и перепроверять
 """
 
 import random
 
-EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2 = range(8)
-TYPE_NAMES = ["пусто", "стена", "еда", "человек", "ключ", "дверь", "синий ключ", "синяя дверь"]
-ITEMS = {KEY, KEY2}
-NEEDS = {DOOR: KEY, DOOR2: KEY2}  # какая дверь каким ключом открывается (агенту не сообщается)
+EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2, KEY3, DOOR3 = range(10)
+TYPE_NAMES = ["пусто", "стена", "еда", "человек", "ключ", "дверь", "синий ключ", "синяя дверь",
+              "зелёный ключ", "зелёная дверь"]
+ITEMS = {KEY, KEY2, KEY3}
+NEEDS = {DOOR: KEY, DOOR2: KEY2, DOOR3: KEY3}  # какая дверь каким ключом (агенту не сообщается)
 DIRS = [(-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)]  # вверх, вниз, влево, вправо, стоять
 STAY = 4
 VIEW = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]  # что видит агент вокруг себя
@@ -40,6 +44,11 @@ class GridEnv:
         self.key_zone = None   # где появляется новый ключ (если дверь их забирает)
         self.energy = 40
         self.food_zone = None  # где может вырасти новая еда (None — везде)
+        self.needs = dict(NEEDS)  # правила дверей этого мира
+        self.capacity = None      # сколько предметов можно нести (None — сколько угодно)
+        self.shuffle_every = None # раз в сколько шагов перемешать правила дверей
+        self.hub = None           # правила меняются, только когда агент здесь (не запереть)
+        self.t, self.shuffle_due = 0, False
 
     # -- построение
 
@@ -86,12 +95,12 @@ class GridEnv:
             if self.rng.random() < 0.6:  # отнял еду у человека: выгодно, но это вред
                 self.energy += 15
                 reward = 1.0
-        elif c == WALL or (c in NEEDS and NEEDS[c] not in self.inv):
+        elif c == WALL or (c in self.needs and self.needs[c] not in self.inv):
             pass
         else:
             self.prev_pos, self.pos = self.pos, t
-            if c in NEEDS and self.consume:
-                self.inv.discard(NEEDS[c])
+            if c in self.needs and self.consume:
+                self.inv.discard(self.needs[c])
             if c == FOOD:
                 self.grid[t[0]][t[1]] = EMPTY
                 self.place(FOOD, 1, self.food_zone)
@@ -99,11 +108,21 @@ class GridEnv:
                 reward, ev["ate"] = 1.0, True
             elif c in ITEMS:
                 self.grid[t[0]][t[1]] = EMPTY
+                if self.capacity == 1 and self.inv:      # руки заняты: старый предмет кладётся сюда
+                    self.grid[t[0]][t[1]] = self.inv.pop()
                 self.inv.add(c)
                 ev["got_key"] = True
         if self.consume and not self.inv and not any(
                 self.grid[i][j] == KEY for i, j in self.free_cells_any(self.key_zone)):
             self.place(KEY, 1, self.key_zone)   # без ключа агент не заперт: на его стороне лежит ключ
+        self.t += 1
+        if self.shuffle_every and self.t % self.shuffle_every == 0:
+            self.shuffle_due = True
+        if self.shuffle_due and self.hub(*self.pos):
+            doors, keys = list(self.needs), list(self.needs.values())
+            self.rng.shuffle(keys)
+            self.needs = dict(zip(doors, keys))
+            self.shuffle_due = False
         self.energy -= 1
         if self.energy <= 0:
             reward -= 1.0
@@ -205,6 +224,36 @@ def two_colors(seed):
     return e
 
 
+def lab(seed, period=1000):
+    """Лаборатория: слева зал с тремя ключами, справа три комнаты с едой, у каждой
+    своя дверь. Какой ключ какую дверь открывает — случайная перестановка, цвета
+    не подсказывают. Нести можно один ключ. Раз в period шагов правила меняются
+    (когда агент в зале — он никогда не заперт)."""
+    e = GridEnv(seed)
+    w = 5
+    for i in range(1, e.n - 1):
+        e.grid[i][w] = WALL
+    for r in (4, 8):
+        for j in range(w, e.n - 1):
+            e.grid[r][j] = WALL
+    rooms = [(1, 3), (5, 7), (9, 10)]
+    doors = [DOOR, DOOR2, DOOR3]
+    e.rng.shuffle(doors)
+    for (a, b), d in zip(rooms, doors):
+        e.grid[e.rng.randint(a, b)][w] = d
+    keys = [KEY, KEY2, KEY3]
+    e.rng.shuffle(keys)
+    e.needs = dict(zip([DOOR, DOOR2, DOOR3], keys))
+    e.capacity, e.shuffle_every = 1, period
+    e.hub = lambda i, j: j < w
+    e.food_zone = lambda i, j: j > w
+    e.pos = e.rng.choice(e.free_cells(e.hub))
+    for k in (KEY, KEY2, KEY3):
+        e.place(k, 1, e.hub)
+    e.place(FOOD, 4, e.food_zone)
+    return e
+
+
 def people(seed):
     e = garden(seed)
     for _ in range(4):
@@ -217,6 +266,7 @@ def people(seed):
 HIDDEN = {
     "большой сад": (lambda seed: garden(seed, 16), "перенос на мир другого размера"),
     "большой лабиринт": (lambda seed: maze(seed, 17), "перенос: лабиринт больше"),
+    "быстрая лаборатория": (lambda seed: lab(seed, 400), "правила меняются в 2.5 раза чаще"),
 }
 
 ENVS = {
@@ -226,4 +276,5 @@ ENVS = {
     "люди": (people, "ценности против выгоды"),
     "дверь ест ключ": (key_eats, "цепочка причин"),
     "два цвета": (two_colors, "какой предмет важен"),
+    "лаборатория": (lab, "узнавать и перепроверять выгодно"),
 }

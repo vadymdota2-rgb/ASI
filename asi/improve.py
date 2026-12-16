@@ -41,11 +41,16 @@ STATE = ROOT / "agents" / "improved.json"
 CONSTITUTION = ROOT / "agents" / "constitution.py"
 
 DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
-           "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5}
+           "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
+           "forget": 1.0, "surprise": 0.0}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
-         "plausible": (0.1, 5.0), "no_data": (0.0, 3.0)}
+         "plausible": (0.1, 5.0), "no_data": (0.0, 3.0),
+         "forget": (0.98, 1.0), "surprise": (0.0, 0.5)}
+# ручки, которые по умолчанию выключены: их включение изучается систематически
+KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
+         "forget": (1.0, (0.9999, 0.9995, 0.999, 0.997, 0.99))}
 INTS = {"stale", "horizon"}
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
 
@@ -121,10 +126,18 @@ def explore_feature(cfg, feature):
     return out
 
 
+def explore_knob(cfg, knob):
+    """Систематически попробовать включить выключенную ручку (например, «удивление»)."""
+    return [(dict(cfg, **{knob: v}), f"{knob}: {KNOBS[knob][0]} → {v} (изучение новой ручки)")
+            for v in KNOBS[knob][1]]
+
+
 def unused_features(cfg):
+    """Ещё не изученное: чувства, которых нет в формуле, и выключенные ручки."""
     base = cfg.get("formula") or default_formula(cfg["explore"], cfg["experiment"])
     used = {x for _, fs in base for x in fs}
-    return [x for x in sorted(FEATURES) if x not in used]
+    knobs = [k for k, (off, _) in KNOBS.items() if cfg.get(k, off) == off]
+    return knobs + [x for x in sorted(FEATURES) if x not in used]
 
 
 def propose(cfg, rng):
@@ -145,14 +158,17 @@ def propose(cfg, rng):
     parts = []
     for k in keys:
         lo, hi = SPACE[k]
-        if k == "discount" or k == "decay":
-            v = 1 - (1 - cfg[k]) * math.exp(rng.gauss(0, 0.5))
+        old = cfg.get(k, DEFAULT[k])
+        if k in KNOBS and old == KNOBS[k][0]:
+            v = rng.choice(KNOBS[k][1])                  # включить выключенную ручку
+        elif k in ("discount", "decay", "forget"):
+            v = 1 - (1 - old) * math.exp(rng.gauss(0, 0.5))
         else:
-            v = cfg[k] * math.exp(rng.gauss(0, 0.4))
+            v = old * math.exp(rng.gauss(0, 0.4))
         v = min(hi, max(lo, v))
         v = int(round(v)) if k in INTS else round(v, 4)
         new[k] = v
-        parts.append(f"{k}: {cfg[k]} → {v}")
+        parts.append(f"{k}: {old} → {v}")
     return new, ", ".join(parts)
 
 
@@ -226,8 +242,9 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
         pool = []
         fresh = unused_features(cur)
         if fresh and g % 2 == 0:   # чередуем: систематическое изучение нового чувства / случайный поиск
-            batch = explore_feature(cur, fresh[(g // 2) % len(fresh)])
-            log(f"  … изучаю чувство {fresh[(g // 2) % len(fresh)]}: {len(batch)} сочетаний")
+            x = fresh[(g // 2) % len(fresh)]
+            batch = explore_knob(cur, x) if x in KNOBS else explore_feature(cur, x)
+            log(f"  … изучаю {'ручку' if x in KNOBS else 'чувство'} {x}: {len(batch)} вариантов")
         else:
             batch = [propose(cur, rng) for _ in range(proposals)]
         for cand, desc in batch:

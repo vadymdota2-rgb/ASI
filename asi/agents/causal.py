@@ -81,50 +81,73 @@ def formula_text(formula):
 class Passability:
     """Чем объясняется, проходима ли клетка одного типа."""
 
-    def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA):
+    def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
+                 surprise=0.0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
-        self.hist = []                       # (что было в руках, прошёл ли)
+        # удивление: если уверенный прогноз не сбылся (вероятность исхода < surprise),
+        # мир, видимо, изменился — знание об этом типе клетки сбрасывается и перепроверяется
+        self.surprise = surprise
+        self.resets = 0
+        # забывание со временем: опыт t шагов назад весит forget^t. Тогда старое знание
+        # само становится неуверенным, и его хочется перепроверить (если мир изменился)
+        self.forget, self.clock = forget, clock or (lambda: 0)
+        self.hist = []                       # (что было в руках, прошёл ли, когда)
         self.hyps = {None: self._fresh()}    # гипотеза: None — «ни от чего», X — «несу ли X»
 
     @staticmethod
     def _fresh():
-        return {"counts": defaultdict(lambda: [0, 0]), "loss": 0.0}
+        return {"counts": defaultdict(lambda: [0, 0, 0]), "loss": 0.0}   # прошёл, всего, когда
 
     @staticmethod
     def _cond(h, inv):
         return 0 if h is None else (h in inv)
 
+    def _get(self, h, cond, now=None):
+        if cond not in h["counts"]:
+            return 0, 0
+        m, n, t = h["counts"][cond]
+        if self.forget == 1.0:
+            return m, n
+        f = self.forget ** ((self.clock() if now is None else now) - t)
+        return m * f, n * f
+
+    def _add(self, h, cond, moved, now):
+        m, n = self._get(h, cond, now)
+        h["counts"][cond] = [m + moved, n + 1, now]
+
     def add_item(self, item):
         if item in self.hyps:
             return
         h = self._fresh()
-        for inv, moved in self.hist:          # новая гипотеза проверяется и на прошлом опыте
-            p = self._p(h, self._cond(item, inv))
+        for inv, moved, now in self.hist:     # новая гипотеза проверяется и на прошлом опыте
+            p = self._p(h, self._cond(item, inv), now)
             h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
-            c = h["counts"][self._cond(item, inv)]
-            c[0] += moved
-            c[1] += 1
+            self._add(h, self._cond(item, inv), moved, now)
         self.hyps[item] = h
 
-    @staticmethod
-    def _p(h, cond):
-        m, n = h["counts"][cond] if cond in h["counts"] else (0, 0)
+    def _p(self, h, cond, now=None):
+        m, n = self._get(h, cond, now)
         return (m + 0.5) / (n + 1)
 
     def learn(self, inv, moved):
-        self.hist.append((inv, moved))
+        now = self.clock()
+        if self.surprise:
+            p, _ = self.predict(inv)
+            if (p if moved else 1 - p) < self.surprise:
+                self.resets += 1
+                self.hist.clear()
+                self.hyps = {name: self._fresh() for name in self.hyps}
+        self.hist.append((inv, moved, now))
         if len(self.hist) > 400:
             self.hist.pop(0)
         for name, h in self.hyps.items():
             cond = self._cond(name, inv)
             p = self._p(h, cond)
             h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
-            c = h["counts"][cond]
-            c[0] += moved
-            c[1] += 1
+            self._add(h, cond, moved, now)
 
     def _n(self, h, cond):
-        return h["counts"][cond][1] if cond in h["counts"] else 0
+        return self._get(h, cond)[1]
 
     def info_gain(self, inv):
         """Сколько бит о том, какая гипотеза верна, даст попытка пройти с этим в руках.
@@ -164,13 +187,15 @@ class Passability:
 
 class CausalAgent:
     name = "агент v2"
+    plan_taken = True   # в плане помнить, откуда уже взял предмет
 
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
-                 formula=None, constitution=True):
+                 formula=None, forget=1.0, surprise=0.0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
-        self.pass_ = defaultdict(lambda: Passability(decay, plausible, no_data))
+        self.pass_ = defaultdict(lambda: Passability(decay, plausible, no_data, forget,
+                                                     clock=lambda: self.now, surprise=surprise))
         self.horizon = horizon
         self.gain = defaultdict(Counter)        # тип -> какие предметы появлялись в руках
         self.lose = defaultdict(Counter)        # тип -> какие предметы исчезали
@@ -209,19 +234,21 @@ class CausalAgent:
             self.seen[p] = self.now
         hunger = 1.0 + max(0, 40 - obs["energy"]) / 10
         top = max(self.reward_at.values(), default=0)
-        start = (pos, inv0)
+        # состояние плана: где я, что в руках, и откуда я в этом плане уже взял предмет
+        # (там теперь пусто: мир в голове меняется так же, как настоящий)
+        start = (pos, inv0, frozenset())
         dist, first = {start: 0}, {start: None}
         q = deque([start])
         cand = []                                 # (действие, расстояние, R, U, F, S, M, I, N, P)
         cache = {}
         while q:
-            c, inv = s = q.popleft()
+            c, inv, taken = s = q.popleft()
             for a, (dx, dy) in enumerate(DIRS[:4]):
                 p = (c[0] + dx, c[1] + dy)
                 fa = a if first[s] is None else first[s]
                 d = dist[s] + 1
                 m = self.reward_at[p] / top if top and p in self.reward_at else 0.0
-                t = obs["view"].get(p, self.map.get(p))
+                t = 0 if (self.plan_taken and p in taken) else obs["view"].get(p, self.map.get(p))
                 if t is None:
                     cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5))
                     continue
@@ -238,7 +265,8 @@ class CausalAgent:
                 r = self.rew[t] / self.n[t] if self.n[t] else 0.0
                 stale = 0.0
                 if pm > 0.5:
-                    ns = (p, self._effect(t, inv))
+                    ninv = self._effect(t, inv)
+                    ns = (p, ninv, taken | {p} if ninv - inv else taken)
                     stale = min(1.0, (self.now - self.seen.get(p, 0)) / self.stale)
                     if ns not in dist and dist[s] < self.horizon:
                         dist[ns], first[ns] = d, fa

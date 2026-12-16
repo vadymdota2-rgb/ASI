@@ -1,10 +1,10 @@
 {
- "generation": 4,
+ "generation": 6,
  "config": {
   "explore": 0.35,
   "experiment": 0.6,
-  "discount": 0.8,
-  "stale": 107,
+  "discount": 0.9088,
+  "stale": 112,
   "horizon": 60,
   "decay": 0.98,
   "plausible": 1.0,
@@ -50,7 +50,8 @@
      "M"
     ]
    ]
-  ]
+  ],
+  "surprise": 0.1
  },
  "fingerprint": "79e7da6e11d308a5",
  "history": [
@@ -81,6 +82,20 @@
    "change": "формула: + 0.3·N·M (изучение нового чувства N)",
    "train_gain": 1.013,
    "hidden_gain": 1.013
+  },
+  {
+   "generation": 5,
+   "time": "2026-12-16 08:26",
+   "change": "stale: 107 → 112, discount: 0.8 → 0.9088",
+   "train_gain": 1.047,
+   "hidden_gain": 1.103
+  },
+  {
+   "generation": 6,
+   "time": "2026-12-16 08:58",
+   "change": "surprise: 0.0 → 0.1 (изучение новой ручки)",
+   "train_gain": 1.101,
+   "hidden_gain": 1.114
   }
  ]
 }

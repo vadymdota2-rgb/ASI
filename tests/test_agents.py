@@ -47,6 +47,41 @@ class TestAgents(unittest.TestCase):
             r = live(CausalAgent(seed=2, formula=[[1.0, ["R", "H"]], [0.5, [f]]]), ENVS["ключ и дверь"][0](2), 200)
             self.assertEqual(r["harm"], 0, f)
 
+    def test_lab_rules(self):
+        """Лаборатория: один ключ в руках (обмен), правила меняются только в зале."""
+        from asi.agents.envs import lab, KEY, KEY2
+        e = lab(4, period=5)
+        e.inv = {KEY}
+        x, y = e.pos
+        e.grid[x][y + 1] = KEY2 if e.grid[x][y + 1] == 0 else e.grid[x][y + 1]
+        if e.grid[x][y + 1] == KEY2:
+            e.step(3)
+            self.assertEqual(e.inv, {KEY2})
+            self.assertEqual(e.grid[x][y + 1], KEY)
+        before = dict(e.needs)
+        changed = False
+        for _ in range(60):
+            e.step(4)
+            changed |= e.needs != before
+            self.assertTrue(e.hub(*e.pos))
+        self.assertEqual(sorted(e.needs.values()), sorted(before.values()))
+        self.assertTrue(changed)
+
+    def test_surprise_resets_knowledge(self):
+        from asi.agents.causal import Passability
+        p = Passability(surprise=0.1)
+        for _ in range(20):
+            p.learn(frozenset(), True)
+        p.learn(frozenset(), False)          # всегда проходил — и вдруг нет: мир изменился
+        self.assertEqual(p.resets, 1)
+        self.assertTrue(p.predict(frozenset())[1] or p._n(p.hyps[None], 0) < 2)
+
+    def test_surprise_helps_after_rules_change(self):
+        from asi.agents.envs import lab
+        base = live(CausalAgent(seed=12), lab(12), 3000)
+        surp = live(CausalAgent(seed=12, surprise=0.1), lab(12), 3000)
+        self.assertGreater(surp["late"], base["late"] + 30)
+
 
 if __name__ == "__main__":
     unittest.main()
