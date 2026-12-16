@@ -1,5 +1,5 @@
 {
- "generation": 6,
+ "generation": 7,
  "config": {
   "explore": 0.35,
   "experiment": 0.6,
@@ -51,7 +51,8 @@
     ]
    ]
   ],
-  "surprise": 0.1
+  "surprise": 0.1,
+  "periods": 16
  },
  "fingerprint": "79e7da6e11d308a5",
  "history": [
@@ -96,6 +97,13 @@
    "change": "surprise: 0.0 → 0.1 (изучение новой ручки)",
    "train_gain": 1.101,
    "hidden_gain": 1.114
+  },
+  {
+   "generation": 7,
+   "time": "2026-12-16 11:14",
+   "change": "periods: 0 → 16 (изучение новой ручки)",
+   "train_gain": 1.527,
+   "hidden_gain": 1.827
   }
  ]
 }

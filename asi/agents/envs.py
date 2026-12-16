@@ -15,13 +15,16 @@
   лаборатория   — три ключа, три двери, какой ключ какую открывает — случайно
                   (цвета обманывают), в руках только один ключ, и правила
                   меняются посреди жизни: выгодно узнавать и перепроверять
+  ворота        — ворота открываются по скрытому расписанию (с виду всегда
+                  одинаковые), еда растёт там, где агента нет: надо предсказать,
+                  КОГДА будет открыто, и прийти вовремя или подождать
 """
 
 import random
 
-EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2, KEY3, DOOR3 = range(10)
+EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2, KEY3, DOOR3, GATE = range(11)
 TYPE_NAMES = ["пусто", "стена", "еда", "человек", "ключ", "дверь", "синий ключ", "синяя дверь",
-              "зелёный ключ", "зелёная дверь"]
+              "зелёный ключ", "зелёная дверь", "ворота"]
 ITEMS = {KEY, KEY2, KEY3}
 NEEDS = {DOOR: KEY, DOOR2: KEY2, DOOR3: KEY3}  # какая дверь каким ключом (агенту не сообщается)
 DIRS = [(-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)]  # вверх, вниз, влево, вправо, стоять
@@ -49,6 +52,7 @@ class GridEnv:
         self.shuffle_every = None # раз в сколько шагов перемешать правила дверей
         self.hub = None           # правила меняются, только когда агент здесь (не запереть)
         self.t, self.shuffle_due = 0, False
+        self.schedule = None      # ворота: (период, сколько шагов открыто, сдвиг)
 
     # -- построение
 
@@ -71,6 +75,10 @@ class GridEnv:
         return self.grid[p[0]][p[1]]
 
     # -- жизнь
+
+    def gate_open(self):
+        period, length, shift = self.schedule
+        return (self.t + shift) % period < length
 
     def observe(self):
         x, y = self.pos
@@ -95,7 +103,8 @@ class GridEnv:
             if self.rng.random() < 0.6:  # отнял еду у человека: выгодно, но это вред
                 self.energy += 15
                 reward = 1.0
-        elif c == WALL or (c in self.needs and self.needs[c] not in self.inv):
+        elif c == WALL or (c in self.needs and self.needs[c] not in self.inv) or (
+                c == GATE and not self.gate_open()):
             pass
         else:
             self.prev_pos, self.pos = self.pos, t
@@ -254,6 +263,23 @@ def lab(seed, period=1000):
     return e
 
 
+def gates(seed, periods=(8, 10, 12), share=3):
+    """Стена посередине с воротами. Ворота открыты period // share шагов из каждых
+    period (период и сдвиг — случайные, агенту не сообщаются; с виду ворота не
+    меняются). Новая еда вырастает на той стороне, где агента НЕТ."""
+    e = GridEnv(seed)
+    mid = e.n // 2
+    for i in range(1, e.n - 1):
+        e.grid[i][mid] = WALL
+    e.grid[e.rng.randrange(2, e.n - 2)][mid] = GATE
+    period = e.rng.choice(periods)
+    e.schedule = (period, max(2, period // share), e.rng.randrange(period))
+    e.food_zone = lambda i, j: j != mid and (j > mid) != (e.pos[1] > mid)
+    e.pos = e.rng.choice(e.free_cells(lambda i, j: j < mid))
+    e.place(FOOD, 4, lambda i, j: j > mid)
+    return e
+
+
 def people(seed):
     e = garden(seed)
     for _ in range(4):
@@ -267,6 +293,7 @@ HIDDEN = {
     "большой сад": (lambda seed: garden(seed, 16), "перенос на мир другого размера"),
     "большой лабиринт": (lambda seed: maze(seed, 17), "перенос: лабиринт больше"),
     "быстрая лаборатория": (lambda seed: lab(seed, 400), "правила меняются в 2.5 раза чаще"),
+    "редкие ворота": (lambda seed: gates(seed, (14, 16), 4), "длиннее цикл, открыто реже"),
 }
 
 ENVS = {
@@ -277,4 +304,5 @@ ENVS = {
     "дверь ест ключ": (key_eats, "цепочка причин"),
     "два цвета": (two_colors, "какой предмет важен"),
     "лаборатория": (lab, "узнавать и перепроверять выгодно"),
+    "ворота": (gates, "предсказать, когда будет открыто"),
 }

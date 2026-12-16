@@ -82,6 +82,27 @@ class TestAgents(unittest.TestCase):
         surp = live(CausalAgent(seed=12, surprise=0.1), lab(12), 3000)
         self.assertGreater(surp["late"], base["late"] + 30)
 
+    def test_time_hypothesis_found(self):
+        """Ворота открыты по циклу: противоречивый опыт → гипотезы о времени → цикл найден."""
+        from asi.agents.causal import Passability
+        now = [0]
+        p = Passability(clock=lambda: now[0], periods=12)
+        for t in range(200):
+            now[0] = t
+            p.learn(frozenset(), t % 10 < 3)
+        self.assertTrue(p.timed)
+        self.assertGreater(p.predict(frozenset(), when=201)[0], 0.8)   # 201 % 10 = 1: открыто
+        self.assertLess(p.predict(frozenset(), when=205)[0], 0.2)      # 205 % 10 = 5: закрыто
+
+    def test_time_and_curiosity_cross_gates(self):
+        from asi.agents.envs import gates
+        from asi.agents.causal import default_formula
+        f = default_formula() + [[2.0, ["I"]]]
+        base = live(CausalAgent(seed=11), gates(11), 1500)
+        smart = live(CausalAgent(seed=11, periods=16, formula=f), gates(11), 1500)
+        self.assertLess(base["late"], 20)
+        self.assertGreater(smart["late"], 80)
+
 
 if __name__ == "__main__":
     unittest.main()

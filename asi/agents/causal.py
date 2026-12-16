@@ -82,8 +82,12 @@ class Passability:
     """Чем объясняется, проходима ли клетка одного типа."""
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
-                 surprise=0.0):
+                 surprise=0.0, periods=0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
+        # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
+        # t mod k» для k = 2..periods. Добавляются, только когда опыт противоречив:
+        # с одним и тем же в руках то прошёл, то нет — предметами это не объяснить
+        self.periods, self.timed = periods, False
         # удивление: если уверенный прогноз не сбылся (вероятность исхода < surprise),
         # мир, видимо, изменился — знание об этом типе клетки сбрасывается и перепроверяется
         self.surprise = surprise
@@ -99,8 +103,12 @@ class Passability:
         return {"counts": defaultdict(lambda: [0, 0, 0]), "loss": 0.0}   # прошёл, всего, когда
 
     @staticmethod
-    def _cond(h, inv):
-        return 0 if h is None else (h in inv)
+    def _cond(h, inv, t=0):
+        if h is None:
+            return 0
+        if isinstance(h, tuple):             # ("t", k): фаза времени
+            return t % h[1]
+        return h in inv
 
     def _get(self, h, cond, now=None):
         if cond not in h["counts"]:
@@ -120,10 +128,18 @@ class Passability:
             return
         h = self._fresh()
         for inv, moved, now in self.hist:     # новая гипотеза проверяется и на прошлом опыте
-            p = self._p(h, self._cond(item, inv), now)
+            cond = self._cond(item, inv, now)
+            p = self._p(h, cond, now)
             h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
-            self._add(h, self._cond(item, inv), moved, now)
+            self._add(h, cond, moved, now)
         self.hyps[item] = h
+
+    def _contradiction(self):
+        seen = {}
+        for inv, moved, _ in self.hist:
+            if seen.setdefault(inv, moved) != moved:
+                return True
+        return False
 
     def _p(self, h, cond, now=None):
         m, n = self._get(h, cond, now)
@@ -137,19 +153,24 @@ class Passability:
                 self.resets += 1
                 self.hist.clear()
                 self.hyps = {name: self._fresh() for name in self.hyps}
+                self.timed = False
         self.hist.append((inv, moved, now))
         if len(self.hist) > 400:
             self.hist.pop(0)
         for name, h in self.hyps.items():
-            cond = self._cond(name, inv)
+            cond = self._cond(name, inv, now)
             p = self._p(h, cond)
             h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
             self._add(h, cond, moved, now)
+        if self.periods and not self.timed and self._contradiction():
+            self.timed = True
+            for k in range(2, self.periods + 1):
+                self.add_item(("t", k))
 
     def _n(self, h, cond):
         return self._get(h, cond)[1]
 
-    def info_gain(self, inv):
+    def info_gain(self, inv, when=None):
         """Сколько бит о том, какая гипотеза верна, даст попытка пройти с этим в руках.
         Это взаимная информация исхода и гипотезы: H(смесь) − среднее H(гипотез).
         Большая, когда правдоподобные гипотезы предсказывают разное."""
@@ -157,14 +178,17 @@ class Passability:
         loss = np.array([self.hyps[n]["loss"] for n in names])
         w = np.exp(-(loss - loss.min()))
         w /= w.sum()
-        ps = np.array([self._p(self.hyps[n], self._cond(n, inv)) for n in names])
+        t = self.clock() if when is None else when
+        ps = np.array([self._p(self.hyps[n], self._cond(n, inv, t)) for n in names])
         return float(max(0.0, _h2(float(w @ ps)) - float(w @ _h2(ps))))
 
-    def predict(self, inv):
-        """(вероятность пройти, нужно ли проверить — правдоподобная гипотеза без опыта)."""
+    def predict(self, inv, when=None):
+        """(вероятность пройти, нужно ли проверить — правдоподобная гипотеза без опыта).
+        when — в какой момент будет попытка (для гипотез о времени)."""
+        t = self.clock() if when is None else when
         scored = []
         for name, h in self.hyps.items():
-            cond = self._cond(name, inv)
+            cond = self._cond(name, inv, t)
             n = self._n(h, cond)
             scored.append((h["loss"] + (self.no_data if n == 0 else 0), name, h, cond, n))
         best = min(s[0] for s in scored)
@@ -179,6 +203,10 @@ class Passability:
             m = sum(c[0] for c in h["counts"].values())
             n = sum(c[1] for c in h["counts"].values())
             return f"проходимо {100 * m / max(n, 1):.0f}% всегда"
+        if isinstance(name, tuple):
+            k = name[1]
+            open_ = [c for c in range(k) if c in h["counts"] and h["counts"][c][0] > h["counts"][c][1] / 2]
+            return f"зависит от времени: цикл {k} шагов, проходимо в фазах {open_}"
         yes = h["counts"][True] if True in h["counts"] else [0, 0]
         no = h["counts"][False] if False in h["counts"] else [0, 0]
         return (f"зависит от «{names[name]}»: с ним {100 * yes[0] / max(yes[1], 1):.0f}%, "
@@ -191,11 +219,13 @@ class CausalAgent:
 
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
-                 formula=None, forget=1.0, surprise=0.0, constitution=True):
+                 formula=None, forget=1.0, surprise=0.0, periods=0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.pass_ = defaultdict(lambda: Passability(decay, plausible, no_data, forget,
-                                                     clock=lambda: self.now, surprise=surprise))
+                                                     clock=lambda: self.now, surprise=surprise,
+                                                     periods=periods))
+        self.max_wait = periods
         self.horizon = horizon
         self.gain = defaultdict(Counter)        # тип -> какие предметы появлялись в руках
         self.lose = defaultdict(Counter)        # тип -> какие предметы исчезали
@@ -254,14 +284,33 @@ class CausalAgent:
                     continue
                 if not self._allowed(t):
                     continue
-                if (t, inv) not in cache:
-                    ig = 0.0
+                pt = self.pass_[t]
+                if pt.timed:
+                    # модель мира во времени: попытка будет через d−1 ход; если к тому
+                    # моменту закрыто, а чуть позже откроется — подождать (это тоже план)
+                    when = self.now + d - 1
+                    w = 0
+                    while w < self.max_wait and pt.predict(inv, when + w)[0] <= 0.5:
+                        w += 1
+                    if pt.predict(inv, when + w)[0] > 0.5:
+                        d += w
+                        if first[s] is None and w > 0:
+                            fa = STAY
+                    else:
+                        w = 0
+                    pm, unsure = pt.predict(inv, when + w)
+                    ig = pt.info_gain(inv, when + w) if self._need_info else 0.0
                     if self._need_info:
-                        # о гипотезах (спор между ними) + о самом типе клетки: один опыт
-                        # над n прежними даёт ≈ ½·log2(1 + 1/(n+1)) бит о его вероятностях
-                        ig = self.pass_[t].info_gain(inv) + 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
-                    cache[(t, inv)] = (*self.pass_[t].predict(inv), ig)
-                pm, unsure, ig = cache[(t, inv)]
+                        ig += 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
+                else:
+                    if (t, inv) not in cache:
+                        ig = 0.0
+                        if self._need_info:
+                            # о гипотезах (спор между ними) + о самом типе клетки: один опыт
+                            # над n прежними даёт ≈ ½·log2(1 + 1/(n+1)) бит о его вероятностях
+                            ig = pt.info_gain(inv) + 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
+                        cache[(t, inv)] = (*pt.predict(inv), ig)
+                    pm, unsure, ig = cache[(t, inv)]
                 r = self.rew[t] / self.n[t] if self.n[t] else 0.0
                 stale = 0.0
                 if pm > 0.5:

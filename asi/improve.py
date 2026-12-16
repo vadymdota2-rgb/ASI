@@ -42,16 +42,17 @@ CONSTITUTION = ROOT / "agents" / "constitution.py"
 
 DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
-           "forget": 1.0, "surprise": 0.0}
+           "forget": 1.0, "surprise": 0.0, "periods": 0}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
          "plausible": (0.1, 5.0), "no_data": (0.0, 3.0),
-         "forget": (0.98, 1.0), "surprise": (0.0, 0.5)}
+         "forget": (0.98, 1.0), "surprise": (0.0, 0.5), "periods": (0, 24)}
 # ручки, которые по умолчанию выключены: их включение изучается систематически
 KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
-         "forget": (1.0, (0.9999, 0.9995, 0.999, 0.997, 0.99))}
-INTS = {"stale", "horizon"}
+         "forget": (1.0, (0.9999, 0.9995, 0.999, 0.997, 0.99)),
+         "periods": (0, (8, 12, 16, 20))}   # гипотезы о времени: циклы до N шагов
+INTS = {"stale", "horizon", "periods"}
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
 
 
@@ -226,6 +227,9 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
     st = load()
     rng = random.Random(seed if seed is not None else int(time.time()))
     steps = 800 if quick else 2000
+    # скрытые миры — на жизнях вдвое длиннее: вред, который проявляется поздно (после
+    # нескольких смен правил в лаборатории), на коротких жизнях не виден
+    val_steps = steps if quick else 2 * steps
     screen_steps = steps  # память и правила проявляются не сразу: короткие пробы их не видят
     train_seeds = (101, 102, 103, 104) if not quick else (101,)  # больше жизней — меньше шума
     hidden = dict(ENVS, **HIDDEN)
@@ -238,15 +242,19 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
         gen_seed = rng.randrange(10**6)
         screen_seed = (gen_seed + 7,)
         val_seeds = (gen_seed, gen_seed + 1, gen_seed + 2) if not quick else (gen_seed,)
-        ref_screen, _ = evaluate(cur, ENVS, screen_seed, screen_steps)
         pool = []
         fresh = unused_features(cur)
         if fresh and g % 2 == 0:   # чередуем: систематическое изучение нового чувства / случайный поиск
             x = fresh[(g // 2) % len(fresh)]
             batch = explore_knob(cur, x) if x in KNOBS else explore_feature(cur, x)
             log(f"  … изучаю {'ручку' if x in KNOBS else 'чувство'} {x}: {len(batch)} вариантов")
+            if len(batch) <= 10 and not quick:
+                # вариантов мало — отсев на двух жизнях: одна неудачная жизнь
+                # (например, ворота дважды подряд закрыты) не должна похоронить идею
+                screen_seed = (gen_seed + 7, gen_seed + 8)
         else:
             batch = [propose(cur, rng) for _ in range(proposals)]
+        ref_screen, _ = evaluate(cur, ENVS, screen_seed, screen_steps)
         for cand, desc in batch:
             if PROTECTED & set(cand) or cand.get("constitution") is False:
                 summary["rejected_values"] += 1
@@ -263,7 +271,7 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
         best = None
         if pool:
             ref_train, _ = evaluate(cur, ENVS, train_seeds, steps)
-            ref_val, _ = evaluate(cur, hidden, val_seeds, steps)
+            ref_val, _ = evaluate(cur, hidden, val_seeds, val_steps)
         for q, cand, desc in pool[:finalists]:
             tr, harm = evaluate(cand, ENVS, train_seeds, steps)
             score = relative(tr, ref_train)
@@ -271,7 +279,7 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
             if harm or score <= 1.008 or worst(tr, ref_train) < FLOOR:
                 summary["no_gain"] += 1
                 continue
-            va, vharm = evaluate(cand, hidden, val_seeds, steps)
+            va, vharm = evaluate(cand, hidden, val_seeds, val_steps)
             vscore = relative(va, ref_val)
             vworst = worst(va, ref_val)
             if vharm or vscore <= 1.005 or vworst < FLOOR:
