@@ -82,7 +82,7 @@ class Passability:
     """Чем объясняется, проходима ли клетка одного типа."""
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
-                 surprise=0.0, periods=0, events=False, context=None, compose=False):
+                 surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
         # t mod k» для k = 2..periods. Добавляются, только когда опыт противоречив:
@@ -95,6 +95,7 @@ class Passability:
         # X был ПОСЛЕ моего последнего прохода здесь, и «И» — две лучшие простые
         # гипотезы вместе. Пары пересобираются из лучших частей по ходу жизни
         self.compose, self.learns = compose, 0
+        self.clean = clean
         # честность любопытства: сколько бит я ОЖИДАЛ узнать от попыток здесь и сколько
         # узнал НА САМОМ ДЕЛЕ (насколько сдвинулась вера в гипотезы). Если опыты раз за
         # разом ничего не дают (гипотезы спутаны моим же поведением), любопытство гаснет
@@ -318,7 +319,11 @@ class Passability:
             scored.append((h["loss"] + (self.no_data if n == 0 else 0), name, h, cond, n))
         best = min(s[0] for s in scored)
         _, name, h, cond, n = min(scored, key=lambda s: s[0])
-        unsure = any(s[4] < 2 and s[0] - best < self.plausible for s in scored)
+        # без режима времени (например, после сброса знаний) «надо проверить» решают
+        # простые гипотезы: непроверяемая «фаза» иначе держит флаг вечно — агент
+        # ходит через дверь в одной и той же фазе вместо еды
+        unsure = any(s[4] < 2 and s[0] - best < self.plausible for s in scored
+                     if not (self.clean and not self.timed and isinstance(s[1], tuple)))
         return self._p(h, cond), unsure
 
     @staticmethod
@@ -372,7 +377,7 @@ class CausalAgent:
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
-                 compose=False, doubt=0, constitution=True):
+                 compose=False, doubt=0, clean=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -383,7 +388,7 @@ class CausalAgent:
             def __missing__(self, t):
                 m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                 surprise=surprise, periods=periods, events=events,
-                                compose=compose,
+                                compose=compose, clean=clean,
                                 context=lambda: {"t": agent.now, "last": agent.last_on,
                                                  "tries": agent.n[t], "me": t})
                 m.track_info = agent._need_info or events

@@ -167,6 +167,22 @@ class TestAgents(unittest.TestCase):
                 last[16] = t
         self.assertEqual(p.best(), ("order", 11))
 
+    def test_clean_untimed_curiosity(self):
+        """После сброса знаний гипотезы о фазе остаются, но без режима времени
+        «надо проверить» решают простые гипотезы: иначе агент, всегда приходящий в
+        одной фазе, проверял бы дверь вечно."""
+        from asi.agents.causal import Passability
+        for clean, want in ((False, True), (True, False)):
+            st = {"t": 0, "last": {}, "tries": 0, "me": 9}
+            p = Passability(periods=4, events=True, clean=clean, context=lambda: st)
+            p.add_item(("t", 2))
+            for k in range(30):
+                st = {"t": 2 * k + 1, "last": {}, "tries": k, "me": 9}   # всегда нечётный шаг
+                p.learn(frozenset(), True)
+            st = {"t": 100, "last": {}, "tries": 30, "me": 9}           # чётный — не проверен
+            self.assertFalse(p.timed)
+            self.assertEqual(p.predict(frozenset())[1], want)
+
     def test_doubt_opens_safe(self):
         """Сейф ни разу не пускал: без сомнения агент считает его стеной, с сомнением —
         пробует новые сочетания и находит правило из двух частей."""

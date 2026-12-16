@@ -45,7 +45,7 @@ class TestImprove(unittest.TestCase):
         real_eval = improve.evaluate
 
         def fake_eval(cfg, worlds, seeds, steps):  # любой кандидат вдвое лучше текущего
-            return {w: (1.0 if cfg == base else 2.0) for w in worlds}, 0
+            return {w: (10.0 if cfg == base else 20.0) for w in worlds}, 0
 
         orig_state = improve.STATE.read_text()
         improve.evaluate = fake_eval
@@ -67,6 +67,9 @@ class TestImprove(unittest.TestCase):
         self.assertAlmostEqual(improve.relative({"a": 200.0, "b": 50.0}, ref), 1.0)
         self.assertLess(improve.relative({"a": 250.0, "b": 14.0}, ref), 1.0)
         self.assertLess(improve.worst({"a": 250.0, "b": 14.0}, ref), improve.FLOOR)
+        # нерешённый мир (меньше 5 еды) — шум: 2.5 → 1.5 не «×0.6»; обвал 100 → 0 ловится
+        self.assertEqual(improve.worst({"a": 200.0, "z": 1.5}, {"a": 200.0, "z": 2.5}), 1.0)
+        self.assertLess(improve.worst({"a": 200.0, "z": 0.0}, {"a": 200.0, "z": 100.0}), 0.1)
 
     def test_saved_state_matches_constitution(self):
         st = improve.load()

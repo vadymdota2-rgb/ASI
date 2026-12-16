@@ -1,5 +1,5 @@
 {
- "generation": 12,
+ "generation": 13,
  "config": {
   "explore": 0.35,
   "experiment": 0.6,
@@ -75,7 +75,10 @@
   ],
   "surprise": 0.1,
   "periods": 16,
-  "events": true
+  "events": true,
+  "compose": true,
+  "doubt": 3,
+  "clean": true
  },
  "fingerprint": "79e7da6e11d308a5",
  "history": [
@@ -162,6 +165,13 @@
    "change": "events: False → True (изучение новой ручки)",
    "train_gain": 1.182,
    "hidden_gain": 1.173
+  },
+  {
+   "generation": 13,
+   "time": "2026-12-16 23:20",
+   "change": "compose: False → True, doubt: 0 → 3, clean: False → True (предложено вручную, прошло те же ворота)",
+   "train_gain": 1.137,
+   "hidden_gain": 1.116
   }
  ]
 }
