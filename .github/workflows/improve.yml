@@ -27,7 +27,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests
       - name: Self-improvement
-        run: python -m asi.improve --generations 6 --proposals 16 | tee improve.log
+        run: python -m asi.improve --generations 6 --proposals 16 --budget 250 | tee improve.log
       - name: Commit accepted changes
         run: |
           if git diff --quiet -- asi/agents/improved.json; then

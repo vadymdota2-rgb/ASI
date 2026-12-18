@@ -59,6 +59,7 @@ class TestImprove(unittest.TestCase):
             import importlib
             importlib.reload(improve)
         self.assertEqual(sum("финалист" in x for x in lines), 2)
+        self.assertNotIn("stopped", s)
         self.assertEqual(len(s["accepted"]), 1)
 
     def test_collapse_not_hidden_by_average(self):
@@ -75,6 +76,22 @@ class TestImprove(unittest.TestCase):
         st = improve.load()
         self.assertEqual(st["fingerprint"], improve.fingerprint())
         self.assertNotIn("constitution", st["config"])
+
+
+    def test_time_budget_stops_between_generations(self):
+        """GitHub убивает задачу через 5 часов: поиск сам останавливается между поколениями."""
+        real_eval = improve.evaluate
+        improve.evaluate = lambda cfg, worlds, seeds, steps: ({w: 10.0 for w in worlds}, 0)
+        orig_state = improve.STATE.read_text()
+        lines = []
+        try:
+            s = improve.improve(generations=5, proposals=2, finalists=1, quick=True, seed=1,
+                                log=lines.append, budget=0)
+        finally:
+            improve.evaluate = real_eval
+            improve.STATE.write_text(orig_state)
+        self.assertEqual(s["stopped"], 1)
+        self.assertIn("бюджету времени", improve.render(s))
 
 
 if __name__ == "__main__":

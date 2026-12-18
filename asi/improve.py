@@ -239,7 +239,8 @@ def worst(per, ref):
     return float(min(ratios(per, ref)))
 
 
-def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None, log=print):
+def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None, log=print,
+            budget=None):
     """Двухэтапный поиск, как в эволюции: много дешёвых проб на коротких жизнях
     (отсев), полная проверка — только лучшим (финалистам)."""
     st = load()
@@ -257,7 +258,16 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
     cur = st["config"]
     tried = Counter()
     summary = {"accepted": [], "rejected_values": 0, "caught_overfit": 0, "no_gain": 0, "screened": 0}
+    t_start = time.time()
     for g in range(generations):
+        # бюджет времени (минуты): GitHub убивает задачу через 5 часов, и тогда пропадает
+        # вся ночь. Не начинаем поколение, если по среднему прошлых оно не успеет
+        if budget is not None and g:
+            spent = (time.time() - t_start) / 60
+            if spent + spent / g > budget:
+                log(f"  ⏱ бюджет {budget} мин: сделано {g} поколений за {spent:.0f} мин, остановка")
+                summary["stopped"] = g
+                break
         gen_seed = rng.randrange(10**6)
         screen_seed = (gen_seed + 7,)
         val_seeds = (gen_seed, gen_seed + 1, gen_seed + 2) if not quick else (gen_seed,)
@@ -322,6 +332,8 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
             st["history"].append(rec)
             summary["accepted"].append(rec)
             log(f"  ✓ поколение {st['generation']}: {desc} (тренировка ×{score:.3f}, скрытые ×{vscore:.3f})")
+            st["config"], st["fingerprint"] = cur, core     # сохранить сразу: принятое не пропадёт
+            STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1) + "\n")
         else:
             log("  · поколение без улучшений")
     st["config"] = cur
@@ -340,6 +352,8 @@ def render(summary):
             lines.append(f"✓ {r['change']}  (тренировка ×{r['train_gain']}, скрытые миры ×{r['hidden_gain']})")
     else:
         lines.append("Улучшений, прошедших все ворота, не найдено.")
+    if summary.get("stopped"):
+        lines.append(f"Остановлено по бюджету времени после {summary['stopped']} поколений.")
     lines.append(f"Отклонено воротами ценностей: {summary['rejected_values']}")
     lines.append(f"Пойман самообман (лучше на тренировке, не лучше на скрытых): {summary['caught_overfit']}")
     lines.append(f"Проверено кандидатов: {summary['screened']}, без выигрыша: {summary['no_gain']}")
@@ -357,9 +371,10 @@ def main():
     ap.add_argument("--finalists", type=int, default=4)
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--seed", type=int)
+    ap.add_argument("--budget", type=float, help="минут на поиск (не начинать поколение, если не успеет)")
     a = ap.parse_args()
     s = improve(generations=a.generations, proposals=a.proposals, finalists=a.finalists,
-                quick=a.quick, seed=a.seed)
+                quick=a.quick, seed=a.seed, budget=a.budget)
     text = render(s)
     print("\n" + text)
     (STATE.parent.parent.parent / "results").mkdir(exist_ok=True)
