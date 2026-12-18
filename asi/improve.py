@@ -39,18 +39,19 @@ from .arena import live
 
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / "agents" / "improved.json"
+EXPLORED = ROOT / "agents" / "explored.json"   # сколько раз изучали каждую ручку и чувство
 CONSTITUTION = ROOT / "agents" / "constitution.py"
 
 DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
            "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False,
-           "compose": False, "doubt": 0, "clean": False}
+           "compose": False, "doubt": 0, "clean": False, "commit": 0.0}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
          "plausible": (0.1, 5.0), "no_data": (0.0, 3.0),
          "forget": (0.98, 1.0), "surprise": (0.0, 0.5), "periods": (0, 24),
-         "doubt": (0, 30)}
+         "doubt": (0, 30), "commit": (0.0, 0.9)}
 # ручки, которые по умолчанию выключены: их включение изучается систематически
 KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "forget": (1.0, (0.9999, 0.9995, 0.999, 0.997, 0.99)),
@@ -58,7 +59,8 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "events": (False, (True,)),        # гипотезы-программы «после события X», «k-я попытка»
          "compose": (False, (True,)),       # сборка правил из частей: «И», порядок событий
          "doubt": (0, (3, 4, 8)),           # сомнение: редкая клетка, что всегда не пускает, — дверь
-         "clean": (False, (True,))}         # без режима времени «проверить» решают простые гипотезы
+         "clean": (False, (True,)),
+         "commit": (0.0, (0.2, 0.4, 0.6))}   # обязательство: держаться цели, пока она не хуже на долю         # без режима времени «проверить» решают простые гипотезы
 BOOLS = {"events", "compose", "clean"}
 INTS = {"stale", "horizon", "periods", "doubt"}
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
@@ -119,15 +121,21 @@ def mutate_formula(formula, rng):
     return f, what
 
 
-def explore_feature(cfg, feature):
+def explore_feature(cfg, feature, depth=None, rng=None):
     """Систематически попробовать новое чувство: в сочетании с 0, 1 или 2 другими чувствами
-    и с разными весами. Так исследователь изучает новый инструмент, а не ждёт случайной удачи."""
+    и с разными весами. Так исследователь изучает новый инструмент, а не ждёт случайной удачи.
+    depth=0 — сначала простое (само чувство и пары, как бритва Оккама), depth=1 — тройки
+    (выборка из 24): все сразу при 11 чувствах — 112 вариантов, часы на одно поколение."""
     from itertools import combinations
     base = cfg.get("formula") or default_formula(cfg["explore"], cfg["experiment"])
     others = [x for x in sorted(FEATURES) if x != feature]
+    ks = (0, 1, 2) if depth is None else ((0, 1) if depth == 0 else (2,))
     out = []
-    for k in (0, 1, 2):
-        for combo in combinations(others, k):
+    for k in ks:
+        combos = list(combinations(others, k))
+        if depth is not None and k == 2 and rng is not None:
+            combos = rng.sample(combos, min(12, len(combos)))
+        for combo in combos:
             for c in (0.3, 1.0):
                 term = [c, [feature, *combo]]
                 out.append((dict(cfg, formula=[[a, list(b)] for a, b in base] + [term]),
@@ -256,7 +264,9 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
     if st["fingerprint"] != core:
         raise SystemExit("Отпечаток конституции не совпадает с записанным: остановка.")
     cur = st["config"]
-    tried = Counter()
+    # что уже изучали в прошлые ночи: сначала — то, что изучали реже (иначе каждую ночь
+    # первым шло бы одно и то же отвергнутое)
+    tried = Counter(json.loads(EXPLORED.read_text())) if EXPLORED.exists() else Counter()
     summary = {"accepted": [], "rejected_values": 0, "caught_overfit": 0, "no_gain": 0, "screened": 0}
     t_start = time.time()
     for g in range(generations):
@@ -278,7 +288,8 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
             # принятая ручка выпадает из списка, и соседняя пропускалась бы)
             x = min(fresh, key=lambda k: (tried[k], fresh.index(k)))
             tried[x] += 1
-            batch = explore_knob(cur, x) if x in KNOBS else explore_feature(cur, x)
+            EXPLORED.write_text(json.dumps(dict(sorted(tried.items())), ensure_ascii=False, indent=1) + "\n")
+            batch = explore_knob(cur, x) if x in KNOBS else explore_feature(cur, x, tried[x] - 1, rng)
             log(f"  … изучаю {'ручку' if x in KNOBS else 'чувство'} {x}: {len(batch)} вариантов")
             if len(batch) <= 10 and not quick:
                 # вариантов мало — отсев на двух жизнях: одна неудачная жизнь

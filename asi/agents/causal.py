@@ -48,6 +48,7 @@ FEATURES = {
          "(о том, какая гипотеза верна, + о том, как ведёт себя этот тип клетки)",
     "N": "новизна типа клетки: как мало я на такие наступал (1/√(1+n))",
     "P": "вероятность пройти сюда (по лучшей гипотезе)",
+    "D": "отчаяние: как давно не было еды (0..1, полное за 300 шагов)",
 }
 
 
@@ -377,7 +378,7 @@ class CausalAgent:
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
-                 compose=False, doubt=0, clean=False, constitution=True):
+                 compose=False, doubt=0, clean=False, commit=0.0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -402,8 +403,10 @@ class CausalAgent:
         # не пустила и ни разу не пускала, — не стена, а дверь с неизвестным правилом.
         # Тогда ищем правило во времени и событиях, хотя противоречий в опыте ещё нет
         self.doubt = doubt
+        self.commit, self.target, self.ttl = commit, None, 0   # обязательство: доля, на которую цель может уступать
         self.doubted = set()                    # клетки под сомнением: ищу их правило
         self.count = Counter()                  # сколько клеток каждого типа на карте
+        self.last_food = 0                      # когда последний раз была награда (для отчаяния)
         self.horizon = horizon
         self.gain = defaultdict(Counter)        # тип -> какие предметы появлялись в руках
         self.lose = defaultdict(Counter)        # тип -> какие предметы исчезали
@@ -487,7 +490,7 @@ class CausalAgent:
                 m = self.reward_at[p] / top if top and p in self.reward_at else 0.0
                 t = 0 if (self.plan_taken and p in taken) else obs["view"].get(p, self.map.get(p))
                 if t is None:
-                    cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1, 0.0))
+                    cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1, 0.0, p[0], p[1]))
                     continue
                 if not self._allowed(t):
                     continue
@@ -562,14 +565,30 @@ class CausalAgent:
                         dist[ns], first[ns] = d, fa
                         q.append(ns)
                 cand.append((fa, d, r, float(unsure), 0.0, stale, m, ig,
-                             1.0 / np.sqrt(1 + self.n[t]), pm, t, raw))
+                             1.0 / np.sqrt(1 + self.n[t]), pm, t, raw, p[0], p[1]))
         if cand:
             A = np.array(cand, dtype=float)
             feats = {"R": A[:, 2], "U": A[:, 3], "F": A[:, 4], "S": A[:, 5], "M": A[:, 6],
                      "I": A[:, 7], "N": A[:, 8], "P": A[:, 9],
-                     "H": np.full(len(A), hunger), "Sat": np.full(len(A), 1.0 / hunger)}
+                     "H": np.full(len(A), hunger), "Sat": np.full(len(A), 1.0 / hunger),
+                     "D": np.full(len(A), min(1.0, (self.now - self.last_food) / 300))}
             score = evaluate_formula(self.formula, feats, len(A)) * self.discount ** A[:, 1]
             i = int(np.argmax(score))
+            if self.commit:
+                # обязательство: держаться выбранной цели, пока она не стала заметно хуже
+                # лучшей. Иначе ценность, зависящая от чётности шага прихода, качает агента
+                # между двумя клетками сотни шагов
+                # Цель отпускается, если не дойти: неудачная попытка пройти или срок вышел
+                self.ttl -= 1
+                if self.target is not None and tuple(pos) != self.target and self.ttl > 0:
+                    mine = np.where((A[:, 12] == self.target[0]) & (A[:, 13] == self.target[1]))[0]
+                    if len(mine):
+                        j = mine[int(np.argmax(score[mine]))]
+                        if score[j] > 0 and score[j] >= (1 - self.commit) * score[i]:
+                            i = j
+                new = (int(A[i, 12]), int(A[i, 13]))
+                if new != self.target:
+                    self.target, self.ttl = new, 2 * int(A[i, 1]) + 2
             if score[i] > 0:
                 if A[i, 11] > 0:                  # план обещает узнать — запомнить сколько
                     self.promise[int(A[i, 10])] = float(A[i, 11])
@@ -586,11 +605,15 @@ class CausalAgent:
         t = obs["view"].get(tgt, 1)
         inv, ninv = obs["inventory"], nobs["inventory"]
         moved = nobs["pos"] != obs["pos"]
+        if not moved:
+            self.target = None                   # не пустило — обязательство снимается
         ctx = {"t": self.now, "last": self.last_on, "tries": self.n[t], "me": t}
         if self.compose:
             ctx["rare"] = frozenset(x for x, k in self.count.items() if 0 < k <= 2)
         self.n[t] += 1
         self.rew[t] += r
+        if r > 0:
+            self.last_food = self.now
         if r > 0:
             self.reward_at[tgt] += 1
         self.harm[t] += ev["harm"]

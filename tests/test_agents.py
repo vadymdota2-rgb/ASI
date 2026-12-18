@@ -183,6 +183,28 @@ class TestAgents(unittest.TestCase):
             self.assertFalse(p.timed)
             self.assertEqual(p.predict(frozenset())[1], want)
 
+    def test_commit_holds_and_releases(self):
+        """Обязательство: цель держится, пока не стала заметно хуже; неудачная попытка
+        пройти её снимает. Выключено (0) — цели нет вовсе."""
+        from asi.agents.envs import button
+        a = CausalAgent(seed=1, commit=0.4)
+        e = button(1)
+        obs = e.observe()
+        released = False
+        for _ in range(300):
+            act = a.act(obs)
+            self.assertIsNotNone(a.target)
+            nobs, r, ev = e.step(act)
+            a.learn(obs, act, r, nobs, ev)
+            if act != 4 and nobs["pos"] == obs["pos"]:
+                self.assertIsNone(a.target)
+                released = True
+            obs = nobs
+        self.assertTrue(released)
+        b = CausalAgent(seed=1)
+        b.act(button(1).observe())
+        self.assertIsNone(b.target)
+
     def test_doubt_opens_safe(self):
         """Сейф ни разу не пускал: без сомнения агент считает его стеной, с сомнением —
         пробует новые сочетания и находит правило из двух частей."""
@@ -190,7 +212,8 @@ class TestAgents(unittest.TestCase):
         import json
         from pathlib import Path
         cfg = json.loads((Path(__file__).resolve().parents[1] / "asi/agents/improved.json").read_text())["config"]
-        cfg = dict(cfg, compose=True, doubt=0)
+        cfg = dict(cfg, compose=True, doubt=0, commit=0.0,
+                   formula=[t for t in cfg["formula"] if "D" not in t[1]])  # отчаяние тоже открывает
         plain = live(CausalAgent(seed=13, **cfg), safe(13), 1500)
         a = CausalAgent(seed=13, **dict(cfg, doubt=4))
         r = live(a, safe(13), 1500)

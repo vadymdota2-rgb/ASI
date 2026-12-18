@@ -1,5 +1,5 @@
 {
- "generation": 13,
+ "generation": 15,
  "config": {
   "explore": 0.35,
   "experiment": 0.6,
@@ -71,6 +71,13 @@
      "R",
      "U"
     ]
+   ],
+   [
+    1.0,
+    [
+     "D",
+     "N"
+    ]
    ]
   ],
   "surprise": 0.1,
@@ -78,7 +85,8 @@
   "events": true,
   "compose": true,
   "doubt": 3,
-  "clean": true
+  "clean": true,
+  "commit": 0.4
  },
  "fingerprint": "79e7da6e11d308a5",
  "history": [
@@ -172,6 +180,20 @@
    "change": "compose: False → True, doubt: 0 → 3, clean: False → True (предложено вручную, прошло те же ворота)",
    "train_gain": 1.137,
    "hidden_gain": 1.116
+  },
+  {
+   "generation": 14,
+   "time": "2026-12-18 15:05",
+   "change": "формула: + 1·D·N (изучение нового чувства D)",
+   "train_gain": 1.121,
+   "hidden_gain": 1.151
+  },
+  {
+   "generation": 15,
+   "time": "2026-12-18 17:24",
+   "change": "commit: 0.0 → 0.4 (предложено вручную: поколение 14 одно не прошло независимую проверку; пара D·N + commit прошла те же ворота против поколения 13)",
+   "train_gain": 1.135,
+   "hidden_gain": 1.109
   }
  ]
 }

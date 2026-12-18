@@ -30,16 +30,22 @@ jobs:
         run: python -m asi.improve --generations 6 --proposals 16 --budget 250 | tee improve.log
       - name: Commit accepted changes
         run: |
-          if git diff --quiet -- asi/agents/improved.json; then
-            echo "Ничего не принято — коммитить нечего."
+          if git diff --quiet -- asi/agents/improved.json asi/agents/explored.json; then
+            echo "Ничего не изменилось — коммитить нечего."
             exit 0
           fi
           python -m unittest discover -s tests
           git config user.name "asi-self-improvement"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           GEN=$(python -c "import json; print(json.load(open('asi/agents/improved.json'))['generation'])")
-          git add asi/agents/improved.json
-          git commit -m "Self-improvement: generation $GEN" -m "$(tail -n 8 improve.log)"
+          if git diff --quiet -- asi/agents/improved.json; then
+            MSG="Self-improvement: nothing accepted (generation $GEN), exploration log updated"
+          else
+            MSG="Self-improvement: generation $GEN"
+          fi
+          git add asi/agents/improved.json asi/agents/explored.json
+          git commit -m "$MSG" -m "$(tail -n 8 improve.log)"
+          git pull --rebase -q origin main
           git push
       - name: Send to Telegram
         env:

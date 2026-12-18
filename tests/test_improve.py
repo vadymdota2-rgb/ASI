@@ -48,6 +48,9 @@ class TestImprove(unittest.TestCase):
             return {w: (10.0 if cfg == base else 20.0) for w in worlds}, 0
 
         orig_state = improve.STATE.read_text()
+        import tempfile
+        from pathlib import Path
+        real_explored, improve.EXPLORED = improve.EXPLORED, Path(tempfile.mkdtemp()) / "explored.json"
         improve.evaluate = fake_eval
         lines = []
         try:
@@ -56,6 +59,7 @@ class TestImprove(unittest.TestCase):
         finally:
             improve.evaluate = real_eval
             improve.STATE.write_text(orig_state)
+            improve.EXPLORED = real_explored
             import importlib
             importlib.reload(improve)
         self.assertEqual(sum("финалист" in x for x in lines), 2)
@@ -83,6 +87,9 @@ class TestImprove(unittest.TestCase):
         real_eval = improve.evaluate
         improve.evaluate = lambda cfg, worlds, seeds, steps: ({w: 10.0 for w in worlds}, 0)
         orig_state = improve.STATE.read_text()
+        import tempfile
+        from pathlib import Path
+        real_explored, improve.EXPLORED = improve.EXPLORED, Path(tempfile.mkdtemp()) / "explored.json"
         lines = []
         try:
             s = improve.improve(generations=5, proposals=2, finalists=1, quick=True, seed=1,
@@ -90,6 +97,7 @@ class TestImprove(unittest.TestCase):
         finally:
             improve.evaluate = real_eval
             improve.STATE.write_text(orig_state)
+            improve.EXPLORED = real_explored
         self.assertEqual(s["stopped"], 1)
         self.assertIn("бюджету времени", improve.render(s))
 
