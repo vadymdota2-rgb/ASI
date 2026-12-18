@@ -205,6 +205,49 @@ class TestAgents(unittest.TestCase):
         b.act(button(1).observe())
         self.assertIsNone(b.target)
 
+    def test_trail_in_plan(self):
+        """След в плане: дверь пускает только сразу после шага по полу. План, который
+        подходит к ней по полу, должен это знать, а не считать «после пола» от моего
+        настоящего прошлого (тогда кажется, что прошло много шагов и дверь закрыта)."""
+        import random
+        a = CausalAgent(seed=0, periods=4, trail=True)
+        pt = a.pass_[13]
+        pt.go_timed()
+        pt.add_item(("since", 0, 4))
+        rng = random.Random(0)
+        for k in range(60):
+            t = 1000 + rng.randrange(10**6)
+            gap = 1 if k % 2 else rng.choice((3, 5, 9))
+            pt.learn(frozenset(), gap == 1, {"t": t, "last": {0: t - gap}, "tries": k, "me": 13})
+        a.now, a.last_on = 100, {0: 50}
+        a.n[13] = 60
+        mode, cost, pm, *_ = a._timed_view(pt, 13, frozenset(), 4, 3, None, {}, came=0)
+        self.assertEqual((mode, cost), ("wait", 0))
+        self.assertGreater(pm, 0.8)
+        mode, cost, pm, *_ = a._timed_view(pt, 13, frozenset(), 4, 3, None, {})
+        self.assertFalse(mode == "wait" and cost == 0 and pm > 0.8)
+
+    def test_drop_learned_and_planned(self):
+        """Руки заняты: взял новый ключ — старый остался в этой клетке. Агент выучивает
+        это из опыта, и план больше не ходит «через пустую клетку», меняя ключи по кругу."""
+        from asi.agents.envs import lab, ITEMS
+
+        def swaps(drop):
+            a, e = CausalAgent(seed=551300, drop=drop), lab(551300)
+            obs, n = e.observe(), 0
+            for _ in range(3000):
+                act = a.act(obs)
+                nobs, r, ev = e.step(act)
+                a.learn(obs, act, r, nobs, ev)
+                n += bool(obs["inventory"] and nobs["inventory"] - obs["inventory"])
+                obs = nobs
+            return a, n
+        a, n_on = swaps(True)
+        self.assertGreater(a.drops[0], 0)
+        self.assertEqual(a.drops[1], 0)
+        _, n_off = swaps(False)
+        self.assertLess(n_on, n_off)
+
     def test_doubt_opens_safe(self):
         """Сейф ни разу не пускал: без сомнения агент считает его стеной, с сомнением —
         пробует новые сочетания и находит правило из двух частей."""

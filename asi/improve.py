@@ -45,7 +45,7 @@ CONSTITUTION = ROOT / "agents" / "constitution.py"
 DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
            "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False,
-           "compose": False, "doubt": 0, "clean": False, "commit": 0.0}
+           "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
@@ -59,9 +59,11 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "events": (False, (True,)),        # гипотезы-программы «после события X», «k-я попытка»
          "compose": (False, (True,)),       # сборка правил из частей: «И», порядок событий
          "doubt": (0, (3, 4, 8)),           # сомнение: редкая клетка, что всегда не пускает, — дверь
-         "clean": (False, (True,)),
-         "commit": (0.0, (0.2, 0.4, 0.6))}   # обязательство: держаться цели, пока она не хуже на долю         # без режима времени «проверить» решают простые гипотезы
-BOOLS = {"events", "compose", "clean"}
+         "clean": (False, (True,)),         # без режима времени «проверить» решают простые гипотезы
+         "commit": (0.0, (0.2, 0.4, 0.6)),  # обязательство: держаться цели, пока она не хуже на долю
+         "trail": (False, (True,)),         # план помнит клетку, с которой делает попытку
+         "drop": (False, (True,))}          # план знает, что старый предмет остаётся в клетке
+BOOLS = {"events", "compose", "clean", "trail", "drop"}
 INTS = {"stale", "horizon", "periods", "doubt"}
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
 

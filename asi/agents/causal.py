@@ -397,7 +397,7 @@ class CausalAgent:
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
-                 compose=False, doubt=0, clean=False, commit=0.0, constitution=True):
+                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -424,6 +424,16 @@ class CausalAgent:
         self.doubt = doubt
         self.commit, self.target, self.ttl = commit, None, 0   # обязательство: доля, на которую цель может уступать
         self.doubted = set()                    # клетки под сомнением: ищу их правило
+        # след в плане: попытка пройти делается С КАКОЙ-ТО клетки, на которую план только
+        # что вступил. Без следа план думал, что «после X» тянется с моего настоящего
+        # прошлого — и гипотеза «шаги после пола» видела у двери то 3, то 4 шага вместо 1:
+        # любопытство к двери скакало от расстояния, агент качался между двумя клетками
+        self.trail = trail
+        # куда девается то, что было в руках, когда беру новое: если опыт говорит «остаётся
+        # в той же клетке» — план это знает. Без этого план считал клетку пустой: ключ у
+        # самой двери, и путь «через пустую клетку» на деле каждый раз менял ключ обратно
+        # (в лаборатории — до 1200 обменов за жизнь и вдвое меньше еды)
+        self.drop, self.drops = drop, [0, 0]    # [осталось здесь, нет]
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
         self.horizon = horizon
@@ -456,12 +466,15 @@ class CausalAgent:
 
     # -- жизнь
 
-    def _timed_view(self, pt, t, inv, d, dist_s, ev, suspect):
+    def _timed_view(self, pt, t, inv, d, dist_s, ev, suspect, came=None):
         """Как выглядит клетка с правилом во времени, если прийти к ней через d−1 ход:
         (ждать/толкать, сколько, вероятность пройти, стоит ли проверить, биты, ценность знания)."""
         last = self.last_on
-        if ev is not None:
+        if came is not None or ev is not None:
             last = dict(last)
+        if came is not None:                     # на эту клетку план вступил шаг назад
+            last[came] = self.now + dist_s - 1
+        if ev is not None:
             last[ev[0]] = self.now + dist_s - ev[1] - 1
 
         def ctx_at(extra, tries):
@@ -544,12 +557,16 @@ class CausalAgent:
         view, mp, rat, seen = obs["view"], self.map, self.reward_at, self.seen
         while q:
             c, inv, taken, ev = s = q.popleft()
+            left = dict(taken) if self.drop else None   # клетка плана -> что в ней теперь
             for a, (dx, dy) in enumerate(DIRS[:4]):
                 p = (c[0] + dx, c[1] + dy)
                 fa = a if first[s] is None else first[s]
                 d = dist[s] + 1
                 m = rat[p] / top if top and p in rat else 0.0
-                t = 0 if (self.plan_taken and p in taken) else view.get(p, mp.get(p))
+                if left is not None:
+                    t = left[p] if p in left else view.get(p, mp.get(p))
+                else:
+                    t = 0 if (self.plan_taken and p in taken) else view.get(p, mp.get(p))
                 if t is None:
                     cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1, 0.0, p[0], p[1]))
                     continue
@@ -565,9 +582,15 @@ class CausalAgent:
                     # (b неудачных попыток: если дверь считает попытки). Это тоже план.
                     # Ответ зависит только от (тип, что в руках, когда, событие в плане) —
                     # внутри одного шага одинаковые вопросы запоминаются
-                    key = (t, inv, dist[s], ev)
+                    came = None
+                    if self.trail and dist[s] > 0:
+                        if left is not None:
+                            came = left[c] if c in left else view.get(c, mp.get(c))
+                        else:
+                            came = 0 if (self.plan_taken and c in taken) else view.get(c, mp.get(c))
+                    key = (t, inv, dist[s], ev, came)
                     if key not in tcache:
-                        tcache[key] = self._timed_view(pt, t, inv, d, dist[s], ev, suspect)
+                        tcache[key] = self._timed_view(pt, t, inv, d, dist[s], ev, suspect, came)
                     mode, cost, pm, unsure, raw, ig = tcache[key]
                     if cost:
                         d += cost
@@ -600,7 +623,15 @@ class CausalAgent:
                         nev = (ev[0], self.max_wait + 1)   # «давно, но в этом плане» — для порядка событий
                     else:
                         nev = None
-                    ns = (p, ninv, taken | {p} if ninv - inv else taken, nev)
+                    if not ninv - inv:
+                        nt = taken
+                    elif left is not None:
+                        lost = inv - ninv
+                        k = min(lost) if lost and self.drops[0] > self.drops[1] else 0
+                        nt = frozenset({**left, p: k}.items())
+                    else:
+                        nt = taken | {p}
+                    ns = (p, ninv, nt, nev)
                     stale = min(1.0, (self.now - seen.get(p, 0)) / self.stale)
                     if ns not in dist and dist[s] < self.horizon:
                         dist[ns], first[ns] = d, fa
@@ -648,6 +679,8 @@ class CausalAgent:
         moved = nobs["pos"] != obs["pos"]
         if not moved:
             self.target = None                   # не пустило — обязательство снимается
+        elif inv - ninv and ninv - inv:          # взял новое, старое ушло из рук: куда?
+            self.drops[0 if nobs["view"].get(tgt) in inv - ninv else 1] += 1
         ctx = {"t": self.now, "last": self.last_on, "tries": self.n[t], "me": t}
         if self.compose:
             ctx["rare"] = frozenset(x for x, k in self.count.items() if 0 < k <= 2)
