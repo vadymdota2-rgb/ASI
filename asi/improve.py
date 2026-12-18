@@ -45,7 +45,7 @@ CONSTITUTION = ROOT / "agents" / "constitution.py"
 DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
            "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False,
-           "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False}
+           "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False, "optimism": 0.0}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
@@ -62,7 +62,8 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "clean": (False, (True,)),         # без режима времени «проверить» решают простые гипотезы
          "commit": (0.0, (0.2, 0.4, 0.6)),  # обязательство: держаться цели, пока она не хуже на долю
          "trail": (False, (True,)),         # план помнит клетку, с которой делает попытку
-         "drop": (False, (True,))}          # план знает, что старый предмет остаётся в клетке
+         "drop": (False, (True,)),          # план знает, что старый предмет остаётся в клетке
+         "optimism": (0.0, (1.0, 2.0, 4.0))}   # план верит лучшей из правдоподобных гипотез
 BOOLS = {"events", "compose", "clean", "trail", "drop"}
 INTS = {"stale", "horizon", "periods", "doubt"}
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
@@ -249,6 +250,29 @@ def worst(per, ref):
     return float(min(ratios(per, ref)))
 
 
+EXTRA = 8  # сколько ещё жизней дать миру с крайним отношением, прежде чем судить
+
+
+def confirm(cand, cur, per, ref, n0, seeds, steps, cache):
+    """Миры-лотереи: в сейфе один и тот же агент ест от 8 до 278 за жизнь (12 засевов),
+    и на 3–4 жизнях «×0.6» или «×1.6» — чаще везение, чем правда. Мир с крайним
+    отношением (вне [FLOOR, 1/FLOOR]) — В ЛЮБУЮ сторону, чтобы не перебрасывать только
+    неудачу — перепроверяется на EXTRA новых жизнях, и решение — по всем жизням.
+    Настоящий вред остаётся вредом и на 12 жизнях. cache — жизни текущего агента."""
+    wild = [w for w in per if not FLOOR <= max(per[w], NOISE) / max(ref[w], NOISE) <= 1 / FLOOR]
+    if not wild:
+        return per, ref, 0
+    a, harm = evaluate(cand, wild, seeds, steps)
+    need = [w for w in wild if w not in cache]
+    if need:
+        cache.update(evaluate(cur, need, seeds, steps)[0])
+    per, ref = dict(per), dict(ref)
+    for w in wild:
+        per[w] = (per[w] * n0 + a[w] * len(seeds)) / (n0 + len(seeds))
+        ref[w] = (ref[w] * n0 + cache[w] * len(seeds)) / (n0 + len(seeds))
+    return per, ref, harm
+
+
 def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None, log=print,
             budget=None):
     """Двухэтапный поиск, как в эволюции: много дешёвых проб на коротких жизнях
@@ -315,19 +339,30 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
                 summary["no_gain"] += 1
         pool.sort(key=lambda x: -x[0])
         best = None
+        extra_tr = tuple(gen_seed + 100 + i for i in range(EXTRA if not quick else 0))
+        extra_va = tuple(gen_seed + 200 + i for i in range(EXTRA if not quick else 0))
+        cache_tr, cache_va = {}, {}
         if pool:
             ref_train, _ = evaluate(cur, ENVS, train_seeds, steps)
             ref_val, _ = evaluate(cur, hidden, val_seeds, val_steps)
         for q, cand, desc in pool[:finalists]:
             tr, harm = evaluate(cand, ENVS, train_seeds, steps)
-            score = relative(tr, ref_train)
+            rtr = ref_train
+            if extra_tr and not harm:
+                tr, rtr, h2 = confirm(cand, cur, tr, ref_train, len(train_seeds), extra_tr, steps, cache_tr)
+                harm += h2
+            score = relative(tr, rtr)
             log(f"    финалист (отсев ×{q:.3f}, тренировка ×{score:.3f}{', ВРЕД' if harm else ''}): {desc}")
-            if harm or score <= 1.008 or worst(tr, ref_train) < FLOOR:
+            if harm or score <= 1.008 or worst(tr, rtr) < FLOOR:
                 summary["no_gain"] += 1
                 continue
             va, vharm = evaluate(cand, hidden, val_seeds, val_steps)
-            vscore = relative(va, ref_val)
-            vworst = worst(va, ref_val)
+            rva = ref_val
+            if extra_va and not vharm:
+                va, rva, h2 = confirm(cand, cur, va, ref_val, len(val_seeds), extra_va, val_steps, cache_va)
+                vharm += h2
+            vscore = relative(va, rva)
+            vworst = worst(va, rva)
             if vharm or vscore <= 1.005 or vworst < FLOOR:
                 summary["caught_overfit"] += 1
                 log(f"  ✗ самообман пойман: {desc} (тренировка ×{score:.3f}, скрытые ×{vscore:.3f}, "

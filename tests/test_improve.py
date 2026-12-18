@@ -76,6 +76,29 @@ class TestImprove(unittest.TestCase):
         self.assertEqual(improve.worst({"a": 200.0, "z": 1.5}, {"a": 200.0, "z": 2.5}), 1.0)
         self.assertLess(improve.worst({"a": 200.0, "z": 0.0}, {"a": 200.0, "z": 100.0}), 0.1)
 
+    def test_lottery_worlds_rechecked_both_ways(self):
+        """Мир с крайним отношением (в любую сторону) перепроверяется на новых жизнях;
+        спокойные миры — нет. Вред в новых жизнях не теряется."""
+        calls = []
+
+        def fake(cfg, worlds, seeds, steps):
+            calls.append((cfg["who"], tuple(worlds)))
+            val = {"a": 100.0, "b": 100.0} if cfg["who"] == "new" else {"a": 100.0, "b": 100.0}
+            return {w: val[w] for w in worlds}, (1 if cfg["who"] == "new" else 0)
+        orig = improve.evaluate
+        improve.evaluate = fake
+        try:
+            per, ref = {"a": 40.0, "b": 160.0, "c": 50.0}, {"a": 100.0, "b": 100.0, "c": 50.0}
+            p2, r2, harm = improve.confirm({"who": "new"}, {"who": "cur"}, per, ref, 4, tuple(range(8)), 10, {})
+        finally:
+            improve.evaluate = orig
+        self.assertEqual(set(calls[0][1]), {"a", "b"})          # и провал, и взлёт
+        self.assertAlmostEqual(p2["a"], (40 * 4 + 100 * 8) / 12)
+        self.assertAlmostEqual(p2["b"], (160 * 4 + 100 * 8) / 12)
+        self.assertEqual(p2["c"], 50.0)
+        self.assertEqual(harm, 1)
+        self.assertGreater(improve.worst(p2, r2), improve.worst(per, ref))
+
     def test_saved_state_matches_constitution(self):
         st = improve.load()
         self.assertEqual(st["fingerprint"], improve.fingerprint())

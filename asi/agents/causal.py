@@ -314,6 +314,16 @@ class Passability:
     def best(self):
         return min(self.hyps.items(), key=lambda kv: kv[1]["loss"])[0]
 
+    def rivals(self, margin):
+        """Гипотезы, которые отстают от лучшей не больше чем на margin (в натах)."""
+        lo = min(h["loss"] for h in self.hyps.values())
+        return [(n, h) for n, h in self.hyps.items() if h["loss"] <= lo + margin]
+
+    def optimistic(self, inv, ctx, margin):
+        """Оптимизм при неопределённости: пустит ли хоть одна правдоподобная гипотеза.
+        Ошибку оптимизма исправит сама попытка — гипотеза, что обещала зря, отстанет."""
+        return max(self._p(h, self._cond(n, inv, ctx)) for n, h in self.rivals(margin))
+
     def _shortlist(self, simple):
         """Гипотезы, которые могут повлиять на predict: с потерями не дальше
         no_data + plausible от лучшей. Остальные не могут ни победить (штраф «нет
@@ -397,7 +407,7 @@ class CausalAgent:
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
-                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, constitution=True):
+                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -434,6 +444,11 @@ class CausalAgent:
         # самой двери, и путь «через пустую клетку» на деле каждый раз менял ключ обратно
         # (в лаборатории — до 1200 обменов за жизнь и вдвое меньше еды)
         self.drop, self.drops = drop, [0, 0]    # [осталось здесь, нет]
+        # оптимизм: план видит события ВСЕХ правдоподобных гипотез (не только лучшей) и
+        # считает дверь открытой, если её открывает хоть одна. Иначе, пока лучшая — «нужен
+        # синий ключ» (пускает в 27% случаев), план не умеет «кнопка → успеть к сейфу»,
+        # еда за сейфом для него недостижима, и сытый агент толкает сейф красным ключом
+        self.optimism = optimism
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
         self.horizon = horizon
@@ -481,16 +496,22 @@ class CausalAgent:
             return {"t": self.now + d - 1 + extra, "last": last, "tries": self.n[t] + tries,
                     "me": t}
 
+        def opens(c):
+            p = pt.predict(inv, ctx=c)[0]
+            return max(p, pt.optimistic(inv, c, self.optimism)) if self.optimism else p
+
         mode, cost = None, 0
         for w in range(self.max_wait + 1):
-            if pt.predict(inv, ctx=ctx_at(w, 0))[0] > 0.5:
+            if opens(ctx_at(w, 0)) > 0.5:
                 mode, cost = "wait", w
                 break
-            if 1 <= w <= 3 and self.n[t] and pt.predict(inv, ctx=ctx_at(w, w))[0] > 0.5:
+            if 1 <= w <= 3 and self.n[t] and opens(ctx_at(w, w)) > 0.5:
                 mode, cost = "push", w
                 break
         ctx = ctx_at(cost, cost if mode == "push" else 0)
         pm, unsure = pt.predict(inv, ctx=ctx)
+        if self.optimism:
+            pm = opens(ctx)
         # гипотез-программ много, и среди них всегда есть непроверенная «здесь
         # и сейчас» — флаг «не проверено» горел бы вечно. Для таких клеток
         # «стоит проверить» = ожидаю узнать ощутимо (биты × честность опытов)
@@ -539,6 +560,9 @@ class CausalAgent:
         for t_, pt in self.pass_.items():
             if pt.timed:
                 trig |= events_in(pt.best())
+                if self.optimism:
+                    for n, _ in pt.rivals(self.optimism):
+                        trig |= events_in(n)
                 if t_ in self.doubted:
                     # при сомнении план помнит и событие лучшей гипотезы-события, даже
                     # если пока лидирует «не открывается»: иначе её нельзя даже проверить
