@@ -25,6 +25,7 @@
 import random
 from collections import Counter, defaultdict, deque
 
+import math
 import numpy as np
 
 from .constitution import Constitution
@@ -114,6 +115,7 @@ class Passability:
         self.context = context or (lambda: {"t": self.clock(), "last": {}, "tries": 0})
         self.hist = []                       # (что было в руках, прошёл ли, когда)
         self.hyps = {None: self._fresh()}    # гипотеза: None — «ни от чего», X — «несу ли X»
+        self._short = None                   # короткий список для predict (сбрасывается при учёбе)
 
     @staticmethod
     def _fresh():
@@ -169,6 +171,7 @@ class Passability:
             h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
             self._add(h, cond, moved, ctx["t"])
         self.hyps[item] = h
+        self._short = None
 
     def _contradiction(self):
         seen = {}
@@ -192,6 +195,7 @@ class Passability:
 
     def learn(self, inv, moved, ctx=None, planned=None):
         """planned — сколько бит обещал план, который привёл к этой попытке."""
+        self._short = None
         ctx = self._ctx(ctx=ctx)
         ctx = dict(ctx, last=dict(ctx["last"]))
         now = ctx["t"]
@@ -223,6 +227,7 @@ class Passability:
             p = self._p(h, cond)
             h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
             self._add(h, cond, moved, now)
+        self._short = None
         if self.periods and not self.timed and self._contradiction():
             self.go_timed()
         if self.timed and self.events:         # новые события — новые гипотезы «после X»
@@ -259,6 +264,7 @@ class Passability:
         self.timed = False
         for n in [n for n in self.hyps if isinstance(n, tuple)]:
             del self.hyps[n]
+        self._short = None
 
     def novelty(self, inv, x, ctx):
         """Сколько бит даст опыт «с этим в руках, через c шагов после X», если таких
@@ -303,18 +309,31 @@ class Passability:
                        if isinstance(n, tuple) and n[0] == "and")
         for _, _, n in pairs[keep:]:
             del self.hyps[n]
+        self._short = None
 
     def best(self):
         return min(self.hyps.items(), key=lambda kv: kv[1]["loss"])[0]
+
+    def _shortlist(self, simple):
+        """Гипотезы, которые могут повлиять на predict: с потерями не дальше
+        no_data + plausible от лучшей. Остальные не могут ни победить (штраф «нет
+        опыта» не больше no_data), ни зажечь «стоит проверить» (отстают больше чем на
+        plausible) — ответ тот же, а считать в разы меньше. Пересчёт — когда модель учится."""
+        if self._short is None:
+            self._short = {}
+        if simple not in self._short:
+            items = [(n, h) for n, h in self.hyps.items()
+                     if not (simple and isinstance(n, tuple) and n[0] in ("order", "and"))]
+            lim = min(h["loss"] for _, h in items) + self.no_data + self.plausible + 1e-9
+            self._short[simple] = [(n, h) for n, h in items if h["loss"] <= lim]
+        return self._short[simple]
 
     def predict(self, inv, when=None, ctx=None, simple=False):
         """(вероятность пройти, нужно ли проверить — правдоподобная гипотеза без опыта).
         when / ctx — в какой момент и в какой ситуации будет попытка (для гипотез о времени)."""
         c = self._ctx(when, ctx)
         scored = []
-        for name, h in self.hyps.items():
-            if simple and isinstance(name, tuple) and name[0] in ("order", "and"):
-                continue
+        for name, h in self._shortlist(simple):
             cond = self._cond(name, inv, c)
             n = self._n(h, cond)
             scored.append((h["loss"] + (self.no_data if n == 0 else 0), name, h, cond, n))
@@ -437,6 +456,45 @@ class CausalAgent:
 
     # -- жизнь
 
+    def _timed_view(self, pt, t, inv, d, dist_s, ev, suspect):
+        """Как выглядит клетка с правилом во времени, если прийти к ней через d−1 ход:
+        (ждать/толкать, сколько, вероятность пройти, стоит ли проверить, биты, ценность знания)."""
+        last = self.last_on
+        if ev is not None:
+            last = dict(last)
+            last[ev[0]] = self.now + dist_s - ev[1] - 1
+
+        def ctx_at(extra, tries):
+            return {"t": self.now + d - 1 + extra, "last": last, "tries": self.n[t] + tries,
+                    "me": t}
+
+        mode, cost = None, 0
+        for w in range(self.max_wait + 1):
+            if pt.predict(inv, ctx=ctx_at(w, 0))[0] > 0.5:
+                mode, cost = "wait", w
+                break
+            if 1 <= w <= 3 and self.n[t] and pt.predict(inv, ctx=ctx_at(w, w))[0] > 0.5:
+                mode, cost = "push", w
+                break
+        ctx = ctx_at(cost, cost if mode == "push" else 0)
+        pm, unsure = pt.predict(inv, ctx=ctx)
+        # гипотез-программ много, и среди них всегда есть непроверенная «здесь
+        # и сейчас» — флаг «не проверено» горел бы вечно. Для таких клеток
+        # «стоит проверить» = ожидаю узнать ощутимо (биты × честность опытов)
+        raw = pt.info_gain(inv, ctx=ctx)
+        real = raw * pt.efficiency()
+        if pt.events:
+            unsure = real > 0.05
+        if t in suspect:
+            # сомнение: не пробовал «с этим в руках сразу после X» — стоит попробовать
+            nov = max(pt.novelty(inv, x, ctx) for x in suspect[t])
+            real += nov
+            unsure = unsure or nov > 0.2
+        ig = real if self._need_info else 0.0
+        if self._need_info:
+            ig += 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
+        return mode, cost, pm, unsure, raw, ig
+
     def act(self, obs):
         pos, inv0 = obs["pos"], obs["inventory"]
         self.now += 1
@@ -480,64 +538,41 @@ class CausalAgent:
         dist, first = {start: 0}, {start: None}
         q = deque([start])
         cand = []                                 # (действие, расстояние, R, U, F, S, M, I, N, P)
-        cache = {}
+        cache, tcache = {}, {}
+        allowed, effect = {}, {}                 # внутри шага ответы не меняются: запомнить
+        per_t = {}                               # (R, N) клетки типа t в этом шаге
+        view, mp, rat, seen = obs["view"], self.map, self.reward_at, self.seen
         while q:
             c, inv, taken, ev = s = q.popleft()
             for a, (dx, dy) in enumerate(DIRS[:4]):
                 p = (c[0] + dx, c[1] + dy)
                 fa = a if first[s] is None else first[s]
                 d = dist[s] + 1
-                m = self.reward_at[p] / top if top and p in self.reward_at else 0.0
-                t = 0 if (self.plan_taken and p in taken) else obs["view"].get(p, self.map.get(p))
+                m = rat[p] / top if top and p in rat else 0.0
+                t = 0 if (self.plan_taken and p in taken) else view.get(p, mp.get(p))
                 if t is None:
                     cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1, 0.0, p[0], p[1]))
                     continue
-                if not self._allowed(t):
+                if t not in allowed:
+                    allowed[t] = self._allowed(t)
+                if not allowed[t]:
                     continue
                 pt = self.pass_[t]
                 raw = 0.0
                 if pt.timed:
                     # модель мира во времени: попытка будет через d−1 ход. Если к тому
                     # моменту, по модели, закрыто — можно подождать (w ходов) или толкнуть
-                    # (b неудачных попыток: если дверь считает попытки). Это тоже план
-                    last = self.last_on
-                    if ev is not None:
-                        last = dict(last)
-                        last[ev[0]] = self.now + dist[s] - ev[1] - 1
-
-                    def ctx_at(extra, tries):
-                        return {"t": self.now + d - 1 + extra, "last": last, "tries": self.n[t] + tries,
-                                "me": t}
-
-                    mode, cost = None, 0
-                    for w in range(self.max_wait + 1):
-                        if pt.predict(inv, ctx=ctx_at(w, 0))[0] > 0.5:
-                            mode, cost = "wait", w
-                            break
-                        if 1 <= w <= 3 and self.n[t] and pt.predict(inv, ctx=ctx_at(w, w))[0] > 0.5:
-                            mode, cost = "push", w
-                            break
-                    ctx = ctx_at(cost, cost if mode == "push" else 0)
+                    # (b неудачных попыток: если дверь считает попытки). Это тоже план.
+                    # Ответ зависит только от (тип, что в руках, когда, событие в плане) —
+                    # внутри одного шага одинаковые вопросы запоминаются
+                    key = (t, inv, dist[s], ev)
+                    if key not in tcache:
+                        tcache[key] = self._timed_view(pt, t, inv, d, dist[s], ev, suspect)
+                    mode, cost, pm, unsure, raw, ig = tcache[key]
                     if cost:
                         d += cost
                         if first[s] is None:
                             fa = STAY if mode == "wait" else a
-                    pm, unsure = pt.predict(inv, ctx=ctx)
-                    # гипотез-программ много, и среди них всегда есть непроверенная «здесь
-                    # и сейчас» — флаг «не проверено» горел бы вечно. Для таких клеток
-                    # «стоит проверить» = ожидаю узнать ощутимо (биты × честность опытов)
-                    raw = pt.info_gain(inv, ctx=ctx)
-                    real = raw * pt.efficiency()
-                    if pt.events:
-                        unsure = real > 0.05
-                    if t in suspect:
-                        # сомнение: не пробовал «с этим в руках сразу после X» — стоит попробовать
-                        nov = max(pt.novelty(inv, x, ctx) for x in suspect[t])
-                        real += nov
-                        unsure = unsure or nov > 0.2
-                    ig = real if self._need_info else 0.0
-                    if self._need_info:
-                        ig += 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
                 else:
                     if (t, inv) not in cache:
                         ig = 0.0
@@ -547,10 +582,16 @@ class CausalAgent:
                             ig = pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
                         cache[(t, inv)] = (*pt.predict(inv), ig)
                     pm, unsure, ig = cache[(t, inv)]
-                r = self.rew[t] / self.n[t] if self.n[t] else 0.0
+                if t not in per_t:
+                    nt = self.n[t]
+                    per_t[t] = (self.rew[t] / nt if nt else 0.0, 1.0 / math.sqrt(1 + nt))
+                r, nov = per_t[t]
                 stale = 0.0
                 if pm > 0.5:
-                    ninv = self._effect(t, inv)
+                    ek = (t, inv)
+                    if ek not in effect:
+                        effect[ek] = self._effect(t, inv)
+                    ninv = effect[ek]
                     if t in trig:
                         nev = (t, 0)
                     elif ev is not None and ev[1] + d - dist[s] <= self.max_wait:
@@ -560,12 +601,12 @@ class CausalAgent:
                     else:
                         nev = None
                     ns = (p, ninv, taken | {p} if ninv - inv else taken, nev)
-                    stale = min(1.0, (self.now - self.seen.get(p, 0)) / self.stale)
+                    stale = min(1.0, (self.now - seen.get(p, 0)) / self.stale)
                     if ns not in dist and dist[s] < self.horizon:
                         dist[ns], first[ns] = d, fa
                         q.append(ns)
                 cand.append((fa, d, r, float(unsure), 0.0, stale, m, ig,
-                             1.0 / np.sqrt(1 + self.n[t]), pm, t, raw, p[0], p[1]))
+                             nov, pm, t, raw, p[0], p[1]))
         if cand:
             A = np.array(cand, dtype=float)
             feats = {"R": A[:, 2], "U": A[:, 3], "F": A[:, 4], "S": A[:, 5], "M": A[:, 6],

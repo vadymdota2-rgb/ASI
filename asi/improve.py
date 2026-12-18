@@ -254,9 +254,10 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
     st = load()
     rng = random.Random(seed if seed is not None else int(time.time()))
     steps = 800 if quick else 2000
-    # скрытые миры — на жизнях вдвое длиннее: вред, который проявляется поздно (после
-    # нескольких смен правил в лаборатории), на коротких жизнях не виден
-    val_steps = steps if quick else 2 * steps
+    # скрытые миры — на жизнях втрое длиннее: вред, который проявляется поздно (после
+    # нескольких смен правил в лаборатории, качка у капризной двери), на коротких жизнях
+    # не виден. 6000 шагов — длиннее ручной независимой проверки (5000): ворота строже её
+    val_steps = steps if quick else 3 * steps
     screen_steps = steps  # память и правила проявляются не сразу: короткие пробы их не видят
     train_seeds = (101, 102, 103, 104) if not quick else (101,)  # больше жизней — меньше шума
     hidden = dict(ENVS, **HIDDEN)
