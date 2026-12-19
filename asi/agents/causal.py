@@ -417,7 +417,7 @@ class CausalAgent:
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
-                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, constitution=True):
+                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -469,6 +469,10 @@ class CausalAgent:
         # дальние новые клетки уводят в долгие походы). Гипербола только для слагаемых
         # награды спасала лабиринт, но и шлюз почти терял: туда ведёт любопытство
         self.hyper = hyper
+        # ограниченное мышление: за один шаг план рассматривает не больше think состояний
+        # (ближние первыми — поиск в ширину). В сейфе план доходил до 18 000 состояний за
+        # шаг — в 200 раз больше, чем в саду; 0 — без предела
+        self.think = think
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
         self.horizon = horizon
@@ -678,7 +682,7 @@ class CausalAgent:
                         nt = taken | {p}
                     ns = (p, ninv, nt, nev)
                     stale = min(1.0, (self.now - seen.get(p, 0)) / self.stale)
-                    if ns not in dist and ds < self.horizon:
+                    if ns not in dist and ds < self.horizon and not (self.think and len(dist) >= self.think):
                         dist[ns], first[ns] = d, fa
                         q.append(ns)
                 cand.append((fa, d, r, float(unsure), 0.0, stale, m, ig,

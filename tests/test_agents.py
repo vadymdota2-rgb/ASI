@@ -274,6 +274,41 @@ class TestAgents(unittest.TestCase):
         a = CausalAgent(seed=0, hyper=0.2)
         self.assertEqual(a.hyper, 0.2)
 
+    def test_think_caps_plan(self):
+        """Ограниченное мышление: план за шаг рассматривает не больше think состояний."""
+        import asi.agents.causal as C
+        from asi.agents.envs import garden
+        seen = []
+        orig = C.deque
+
+        class D(orig):
+            def __init__(self, *a):
+                super().__init__(*a)
+                self.n = len(self)
+                seen.append(self)
+
+            def append(self, x):
+                self.n += 1
+                super().append(x)
+        C.deque = D
+        try:
+            for think in (0, 20):
+                seen.clear()
+                a, e = CausalAgent(seed=1, think=think), garden(1)
+                obs = e.observe()
+                for _ in range(30):
+                    act = a.act(obs)
+                    nobs, r, ev = e.step(act)
+                    a.learn(obs, act, r, nobs, ev)
+                    obs = nobs
+                top = max(d.n for d in seen)
+                if think:
+                    self.assertLessEqual(top, think)
+                else:
+                    self.assertGreater(top, 20)
+        finally:
+            C.deque = orig
+
     def test_doubt_opens_safe(self):
         """Сейф ни разу не пускал: без сомнения агент считает его стеной, с сомнением —
         пробует новые сочетания и находит правило из двух частей."""
