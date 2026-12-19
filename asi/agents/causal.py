@@ -319,6 +319,16 @@ class Passability:
         lo = min(h["loss"] for h in self.hyps.values())
         return [(n, h) for n, h in self.hyps.items() if h["loss"] <= lo + margin]
 
+    def mixture(self, inv, ctx, margin):
+        """Как учёный, который держит в голове несколько версий: вероятность пройти —
+        среднее предсказаний правдоподобных гипотез, взвешенных по тому, как хорошо каждая
+        объясняла опыт (а не ответ одной лучшей)."""
+        riv = self.rivals(margin)
+        lo = min(h["loss"] for _, h in riv)
+        w = [np.exp(lo - h["loss"]) for _, h in riv]
+        p = [self._p(h, self._cond(n, inv, ctx)) for n, h in riv]
+        return float(np.dot(w, p) / sum(w))
+
     def optimistic(self, inv, ctx, margin):
         """Оптимизм при неопределённости: пустит ли хоть одна правдоподобная гипотеза.
         Ошибку оптимизма исправит сама попытка — гипотеза, что обещала зря, отстанет."""
@@ -407,7 +417,7 @@ class CausalAgent:
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
-                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, constitution=True):
+                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -449,6 +459,9 @@ class CausalAgent:
         # синий ключ» (пускает в 27% случаев), план не умеет «кнопка → успеть к сейфу»,
         # еда за сейфом для него недостижима, и сытый агент толкает сейф красным ключом
         self.optimism = optimism
+        # смесь: дверь в плане открыта с вероятностью — средним правдоподобных гипотез
+        # (веса — насколько хорошо объясняли опыт); план следит за их событиями
+        self.mix = mix
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
         self.horizon = horizon
@@ -497,7 +510,7 @@ class CausalAgent:
                     "me": t}
 
         def opens(c):
-            p = pt.predict(inv, ctx=c)[0]
+            p = pt.mixture(inv, c, self.mix) if self.mix else pt.predict(inv, ctx=c)[0]
             return max(p, pt.optimistic(inv, c, self.optimism)) if self.optimism else p
 
         mode, cost = None, 0
@@ -510,7 +523,7 @@ class CausalAgent:
                 break
         ctx = ctx_at(cost, cost if mode == "push" else 0)
         pm, unsure = pt.predict(inv, ctx=ctx)
-        if self.optimism:
+        if self.optimism or self.mix:
             pm = opens(ctx)
         # гипотез-программ много, и среди них всегда есть непроверенная «здесь
         # и сейчас» — флаг «не проверено» горел бы вечно. Для таких клеток
@@ -560,8 +573,8 @@ class CausalAgent:
         for t_, pt in self.pass_.items():
             if pt.timed:
                 trig |= events_in(pt.best())
-                if self.optimism:
-                    for n, _ in pt.rivals(self.optimism):
+                if self.optimism or self.mix:
+                    for n, _ in pt.rivals(max(self.optimism, self.mix)):
                         trig |= events_in(n)
                 if t_ in self.doubted:
                     # при сомнении план помнит и событие лучшей гипотезы-события, даже

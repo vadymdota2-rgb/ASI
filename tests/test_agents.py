@@ -248,6 +248,22 @@ class TestAgents(unittest.TestCase):
         _, n_off = swaps(False)
         self.assertLess(n_on, n_off)
 
+    def test_mixture_weighs_rivals(self):
+        """Смесь: две гипотезы с равным опытом и разными предсказаниями дают среднее;
+        отставшая сильно (вне запаса) не учитывается."""
+        from asi.agents.causal import Passability
+        pt = Passability(0.95, 2.0, 0.75)
+        pt.hyps = {None: Passability._fresh(), 4: Passability._fresh()}
+        ctx = {"t": 0, "last": {}, "tries": 0}
+        for _ in range(20):
+            pt._add(pt.hyps[None], 0, False, 0)
+            pt._add(pt.hyps[4], True, True, 0)
+        p_none = pt._p(pt.hyps[None], 0)
+        p_key = pt._p(pt.hyps[4], True)
+        self.assertAlmostEqual(pt.mixture(frozenset({4}), ctx, 2.0), (p_none + p_key) / 2)
+        pt.hyps[None]["loss"] = 10.0
+        self.assertAlmostEqual(pt.mixture(frozenset({4}), ctx, 2.0), p_key)
+
     def test_doubt_opens_safe(self):
         """Сейф ни разу не пускал: без сомнения агент считает его стеной, с сомнением —
         пробует новые сочетания и находит правило из двух частей."""
