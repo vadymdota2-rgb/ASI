@@ -1,5 +1,5 @@
 {
- "generation": 16,
+ "generation": 17,
  "config": {
   "explore": 0.35,
   "experiment": 0.6,
@@ -87,7 +87,8 @@
   "doubt": 3,
   "clean": true,
   "commit": 0.4,
-  "drop": true
+  "drop": true,
+  "trail": true
  },
  "fingerprint": "79e7da6e11d308a5",
  "history": [
@@ -202,6 +203,13 @@
    "change": "drop: False → True (предложено вручную, прошло те же ворота: план знает, что старый предмет остаётся в клетке; ворота с перепроверкой миров-лотерей на 8 новых жизнях; независимая проверка ×1.004, худший ×0.99, вред 0)",
    "train_gain": 1.026,
    "hidden_gain": 1.032
+  },
+  {
+   "generation": 17,
+   "time": "2026-12-19 06:44",
+   "change": "trail: False → True (изучение новой ручки)",
+   "train_gain": 1.017,
+   "hidden_gain": 1.01
   }
  ]
 }
