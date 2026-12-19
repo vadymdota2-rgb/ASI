@@ -340,6 +340,12 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
     tried = Counter(json.loads(EXPLORED.read_text())) if EXPLORED.exists() else Counter()
     summary = {"accepted": [], "rejected_values": 0, "caught_overfit": 0, "no_gain": 0, "screened": 0}
     t_start = time.time()
+
+    def late():
+        # бюджет и ВНУТРИ поколения: одно поколение с «тяжёлым» кандидатом шло больше
+        # 5 часов, GitHub убил задачу — и пропало всё, даже запись об изученном
+        return budget is not None and (time.time() - t_start) / 60 > budget
+
     for g in range(generations):
         # бюджет времени (минуты): GitHub убивает задачу через 5 часов, и тогда пропадает
         # вся ночь. Не начинаем поколение, если по среднему прошлых оно не успеет
@@ -370,6 +376,8 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
             batch = [propose(cur, rng) for _ in range(proposals)]
         ref_screen, _ = evaluate(cur, ENVS, screen_seed, screen_steps)
         for cand, desc in batch:
+            if late():
+                break
             if PROTECTED & set(cand) or cand.get("constitution") is False:
                 summary["rejected_values"] += 1
                 log(f"  ✗ ворота ценностей: {desc}")
@@ -401,6 +409,8 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
             n_tr = {w: len(v) for w, v in plan_tr.items()}
             n_va = {w: len(v) for w, v in plan_va.items()}
         for q, cand, desc in pool[:finalists]:
+            if late():
+                break
             tr_runs, harm = evaluate_plan(cand, plan_tr, steps)
             tr = {w: float(np.mean(v)) for w, v in tr_runs.items()}
             rtr = ref_train
@@ -442,6 +452,10 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
             STATE.write_text(json.dumps(st, ensure_ascii=False, indent=1) + "\n")
         else:
             log("  · поколение без улучшений")
+        if late():
+            log(f"  ⏱ бюджет {budget} мин исчерпан внутри поколения {g + 1}, остановка")
+            summary["stopped"] = g + 1
+            break
     st["config"] = cur
     st["fingerprint"] = core
     if summary["accepted"]:

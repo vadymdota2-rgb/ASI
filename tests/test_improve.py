@@ -122,6 +122,33 @@ class TestImprove(unittest.TestCase):
         self.assertAlmostEqual(ref["lottery"], (8 + 250 + 120 + 50 * (improve.MAXN - 3)) / improve.MAXN)
         self.assertEqual(calls[1], {"lottery": plan["lottery"][3:]})
 
+    def test_budget_checked_inside_generation(self):
+        """Бюджет проверяется и внутри поколения: при исчерпанном бюджете финалистов не
+        гоняют, а поиск останавливается с записью об этом."""
+        real_eval, real_time = improve.evaluate_plan, improve.time.time
+        import tempfile
+        from pathlib import Path
+        orig_state = improve.STATE.read_text()
+        real_explored, improve.EXPLORED = improve.EXPLORED, Path(tempfile.mkdtemp()) / "explored.json"
+        clock = [0.0]
+
+        def fake(cfg, plan, steps):
+            clock[0] += 3600.0                      # каждая оценка «идёт» час
+            return {w: [10.0] * len(s) for w, s in plan.items()}, 0
+        improve.evaluate_plan = fake
+        improve.time.time = lambda: clock[0]
+        lines = []
+        try:
+            s = improve.improve(generations=3, proposals=4, finalists=2, quick=True, seed=3,
+                                log=lines.append, budget=90)
+        finally:
+            improve.evaluate_plan, improve.time.time = real_eval, real_time
+            improve.STATE.write_text(orig_state)
+            improve.EXPLORED = real_explored
+        self.assertEqual(s.get("stopped"), 1)
+        self.assertTrue(any("внутри поколения" in x for x in lines))
+        self.assertFalse(any("финалист" in x for x in lines))
+
     def test_saved_state_matches_constitution(self):
         st = improve.load()
         self.assertEqual(st["fingerprint"], improve.fingerprint())

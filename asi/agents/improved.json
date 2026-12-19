@@ -88,7 +88,8 @@
   "clean": true,
   "commit": 0.4,
   "drop": true,
-  "trail": true
+  "trail": true,
+  "think": 2000
  },
  "fingerprint": "79e7da6e11d308a5",
  "history": [
@@ -210,6 +211,13 @@
    "change": "trail: False → True (изучение новой ручки)",
    "train_gain": 1.017,
    "hidden_gain": 1.01
+  },
+  {
+   "generation": 17,
+   "time": "2026-12-19 22:00",
+   "change": "think: 0 → 2000 (ускорение, не умнее: план за шаг рассматривает не больше 2000 состояний; результат тот же во всех 17 мирах, 5 новых засевов, 5000 шагов; поколение не меняется)",
+   "train_gain": 1.0,
+   "hidden_gain": 1.0
   }
  ]
 }

@@ -44,7 +44,7 @@ jobs:
         if: steps.fresh.outputs.skip != 'true'
       - name: Self-improvement
         if: steps.fresh.outputs.skip != 'true'
-        run: python -m asi.improve --generations 6 --proposals 16 --budget 250 | tee improve.log
+        run: python -m asi.improve --generations 6 --proposals 16 --budget 220 | tee improve.log
       - name: Commit accepted changes
         if: steps.fresh.outputs.skip != 'true'
         run: |
