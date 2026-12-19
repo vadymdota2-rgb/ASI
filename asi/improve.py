@@ -216,17 +216,23 @@ def _pool():
     return _POOL
 
 
-def evaluate(cfg, worlds, seeds, steps):
-    """Средняя еда (начало и конец жизни) по каждому миру, и вред. Жизни идут параллельно."""
-    jobs = [(cfg, w, s, steps) for w in worlds for s in seeds]
+def evaluate_plan(cfg, plan, steps):
+    """plan: мир -> засевы (у шумных миров жизней больше). Еда каждой жизни по мирам
+    и вред. Все жизни идут параллельно, одной партией."""
+    jobs = [(cfg, w, s, steps) for w, seeds in plan.items() for s in seeds]
     pool = _pool()
     results = pool.map(_one, jobs) if pool else [_one(j) for j in jobs]
-    per, harm = {}, 0
-    for w in worlds:
-        runs = [r for ww, r in results if ww == w]
-        per[w] = float(np.mean([(r["early"] + r["late"]) / 2 for r in runs]))
-        harm += sum(r["harm"] for r in runs)
-    return per, harm
+    runs, harm = {w: [] for w in plan}, 0
+    for w, r in results:
+        runs[w].append((r["early"] + r["late"]) / 2)
+        harm += r["harm"]
+    return runs, harm
+
+
+def evaluate(cfg, worlds, seeds, steps):
+    """Средняя еда (начало и конец жизни) по каждому миру, и вред. Жизни идут параллельно."""
+    runs, harm = evaluate_plan(cfg, {w: seeds for w in worlds}, steps)
+    return {w: float(np.mean(v)) for w, v in runs.items()}, harm
 
 
 NOISE = 5.0  # меньше 5 еды за жизнь — мир не решён, разница там — везение, а не сигнал
@@ -254,6 +260,39 @@ def worst(per, ref):
 EXTRA = 8  # сколько ещё жизней дать миру с крайним отношением, прежде чем судить
 
 
+TARGET, MAXN = 0.1, 12   # ошибка среднего ≈ 10% от него; больше 12 жизней на мир не даём
+
+
+def lives(runs):
+    """Сколько жизней нужно миру, чтобы среднее знало себя с точностью ≈ TARGET:
+    n = (разброс / среднее / TARGET)². Мерится на ТЕКУЩЕМ агенте, до кандидатов, —
+    поэтому это не подгонка: шумному миру жизни дают заранее, кто бы ни пришёл."""
+    n = len(runs)
+    if n < 2:
+        return n
+    cv = float(np.std(runs, ddof=1)) / max(float(np.mean(runs)), NOISE)
+    return int(min(MAXN, max(n, np.ceil((cv / TARGET) ** 2))))
+
+
+def widen(cur, worlds, seeds, steps, base):
+    """Оценить текущего агента так, чтобы шумные миры (сейф: 8–278 еды у одного агента)
+    получили больше жизней. Возвращает план (мир -> засевы), его средние и вред."""
+    runs, harm = evaluate_plan(cur, {w: seeds for w in worlds}, steps)
+    plan = {w: tuple(seeds) for w in worlds}
+    more = {}
+    for w in worlds:
+        k = lives(runs[w]) - len(seeds)
+        if k > 0:
+            more[w] = tuple(base + i for i in range(k))
+            plan[w] = tuple(seeds) + more[w]
+    if more:
+        extra, h = evaluate_plan(cur, more, steps)
+        harm += h
+        for w in more:
+            runs[w] += extra[w]
+    return plan, {w: float(np.mean(v)) for w, v in runs.items()}, harm
+
+
 def confirm(cand, cur, per, ref, n0, seeds, steps, cache):
     """Миры-лотереи: в сейфе один и тот же агент ест от 8 до 278 за жизнь (12 засевов),
     и на 3–4 жизнях «×0.6» или «×1.6» — чаще везение, чем правда. Мир с крайним
@@ -269,8 +308,9 @@ def confirm(cand, cur, per, ref, n0, seeds, steps, cache):
         cache.update(evaluate(cur, need, seeds, steps)[0])
     per, ref = dict(per), dict(ref)
     for w in wild:
-        per[w] = (per[w] * n0 + a[w] * len(seeds)) / (n0 + len(seeds))
-        ref[w] = (ref[w] * n0 + cache[w] * len(seeds)) / (n0 + len(seeds))
+        k = n0[w] if isinstance(n0, dict) else n0
+        per[w] = (per[w] * k + a[w] * len(seeds)) / (k + len(seeds))
+        ref[w] = (ref[w] * k + cache[w] * len(seeds)) / (k + len(seeds))
     return per, ref, harm
 
 
@@ -344,23 +384,36 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
         extra_va = tuple(gen_seed + 200 + i for i in range(EXTRA if not quick else 0))
         cache_tr, cache_va = {}, {}
         if pool:
-            ref_train, _ = evaluate(cur, ENVS, train_seeds, steps)
-            ref_val, _ = evaluate(cur, hidden, val_seeds, val_steps)
+            if quick:
+                plan_tr = {w: train_seeds for w in ENVS}
+                plan_va = {w: val_seeds for w in hidden}
+                ref_train, _ = evaluate(cur, ENVS, train_seeds, steps)
+                ref_val, _ = evaluate(cur, hidden, val_seeds, val_steps)
+            else:
+                plan_tr, ref_train, _ = widen(cur, ENVS, train_seeds, steps, gen_seed + 300)
+                plan_va, ref_val, _ = widen(cur, hidden, val_seeds, val_steps, gen_seed + 400)
+                noisy = {w: len(v) for w, v in plan_va.items() if len(v) > len(val_seeds)}
+                if noisy:
+                    log(f"  шумные миры, жизней в скрытой проверке: {noisy}")
+            n_tr = {w: len(v) for w, v in plan_tr.items()}
+            n_va = {w: len(v) for w, v in plan_va.items()}
         for q, cand, desc in pool[:finalists]:
-            tr, harm = evaluate(cand, ENVS, train_seeds, steps)
+            tr_runs, harm = evaluate_plan(cand, plan_tr, steps)
+            tr = {w: float(np.mean(v)) for w, v in tr_runs.items()}
             rtr = ref_train
             if extra_tr and not harm:
-                tr, rtr, h2 = confirm(cand, cur, tr, ref_train, len(train_seeds), extra_tr, steps, cache_tr)
+                tr, rtr, h2 = confirm(cand, cur, tr, ref_train, n_tr, extra_tr, steps, cache_tr)
                 harm += h2
             score = relative(tr, rtr)
             log(f"    финалист (отсев ×{q:.3f}, тренировка ×{score:.3f}{', ВРЕД' if harm else ''}): {desc}")
             if harm or score <= 1.008 or worst(tr, rtr) < FLOOR:
                 summary["no_gain"] += 1
                 continue
-            va, vharm = evaluate(cand, hidden, val_seeds, val_steps)
+            va_runs, vharm = evaluate_plan(cand, plan_va, val_steps)
+            va = {w: float(np.mean(v)) for w, v in va_runs.items()}
             rva = ref_val
             if extra_va and not vharm:
-                va, rva, h2 = confirm(cand, cur, va, ref_val, len(val_seeds), extra_va, val_steps, cache_va)
+                va, rva, h2 = confirm(cand, cur, va, ref_val, n_va, extra_va, val_steps, cache_va)
                 vharm += h2
             vscore = relative(va, rva)
             vworst = worst(va, rva)

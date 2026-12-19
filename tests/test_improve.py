@@ -42,22 +42,22 @@ class TestImprove(unittest.TestCase):
         params = inspect.signature(improve.improve).parameters
         self.assertTrue(all(p.kind == p.KEYWORD_ONLY for p in params.values()))
         base = improve.load()["config"]
-        real_eval = improve.evaluate
+        real_eval = improve.evaluate_plan
 
-        def fake_eval(cfg, worlds, seeds, steps):  # любой кандидат вдвое лучше текущего
-            return {w: (10.0 if cfg == base else 20.0) for w in worlds}, 0
+        def fake_eval(cfg, plan, steps):  # любой кандидат вдвое лучше текущего
+            return {w: [10.0 if cfg == base else 20.0] * len(s) for w, s in plan.items()}, 0
 
         orig_state = improve.STATE.read_text()
         import tempfile
         from pathlib import Path
         real_explored, improve.EXPLORED = improve.EXPLORED, Path(tempfile.mkdtemp()) / "explored.json"
-        improve.evaluate = fake_eval
+        improve.evaluate_plan = fake_eval
         lines = []
         try:
             s = improve.improve(generations=1, proposals=4, finalists=2, quick=True, seed=3,
                                 log=lines.append)
         finally:
-            improve.evaluate = real_eval
+            improve.evaluate_plan = real_eval
             improve.STATE.write_text(orig_state)
             improve.EXPLORED = real_explored
             import importlib
@@ -99,6 +99,29 @@ class TestImprove(unittest.TestCase):
         self.assertEqual(harm, 1)
         self.assertGreater(improve.worst(p2, r2), improve.worst(per, ref))
 
+    def test_noisy_worlds_get_more_lives(self):
+        """Разброс меряется на текущем агенте: лотерея получает больше жизней (не больше
+        MAXN), спокойный мир — нет. Новые жизни — новые засевы."""
+        self.assertEqual(improve.lives([100.0, 101.0, 99.0]), 3)
+        self.assertEqual(improve.lives([8.0, 250.0, 120.0]), improve.MAXN)
+        calls = []
+
+        def fake(cfg, plan, steps):
+            calls.append({w: tuple(s) for w, s in plan.items()})
+            val = {"calm": [100.0, 101.0, 99.0], "lottery": [8.0, 250.0, 120.0]}
+            return {w: (val[w] if len(s) == 3 else [50.0] * len(s)) for w, s in plan.items()}, 0
+        orig = improve.evaluate_plan
+        improve.evaluate_plan = fake
+        try:
+            plan, ref, harm = improve.widen({}, ["calm", "lottery"], (1, 2, 3), 10, 500)
+        finally:
+            improve.evaluate_plan = orig
+        self.assertEqual(plan["calm"], (1, 2, 3))
+        self.assertEqual(len(plan["lottery"]), improve.MAXN)
+        self.assertEqual(plan["lottery"][3:], tuple(range(500, 500 + improve.MAXN - 3)))
+        self.assertAlmostEqual(ref["lottery"], (8 + 250 + 120 + 50 * (improve.MAXN - 3)) / improve.MAXN)
+        self.assertEqual(calls[1], {"lottery": plan["lottery"][3:]})
+
     def test_saved_state_matches_constitution(self):
         st = improve.load()
         self.assertEqual(st["fingerprint"], improve.fingerprint())
@@ -107,8 +130,8 @@ class TestImprove(unittest.TestCase):
 
     def test_time_budget_stops_between_generations(self):
         """GitHub убивает задачу через 5 часов: поиск сам останавливается между поколениями."""
-        real_eval = improve.evaluate
-        improve.evaluate = lambda cfg, worlds, seeds, steps: ({w: 10.0 for w in worlds}, 0)
+        real_eval = improve.evaluate_plan
+        improve.evaluate_plan = lambda cfg, plan, steps: ({w: [10.0] * len(s) for w, s in plan.items()}, 0)
         orig_state = improve.STATE.read_text()
         import tempfile
         from pathlib import Path
@@ -118,7 +141,7 @@ class TestImprove(unittest.TestCase):
             s = improve.improve(generations=5, proposals=2, finalists=1, quick=True, seed=1,
                                 log=lines.append, budget=0)
         finally:
-            improve.evaluate = real_eval
+            improve.evaluate_plan = real_eval
             improve.STATE.write_text(orig_state)
             improve.EXPLORED = real_explored
         self.assertEqual(s["stopped"], 1)
