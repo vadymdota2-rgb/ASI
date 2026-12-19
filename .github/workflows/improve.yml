@@ -23,14 +23,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 50
-      # минуты Actions у приватного репозитория ограничены: если самоулучшение уже было
-      # меньше 20 часов назад (например, запуск вручную), ночной запуск пропускается
+      # если самоулучшение уже было меньше 6 часов назад (например, запуск вручную),
+      # ночной запуск пропускается: два прогона подряд по одному и тому же — пустая трата
       - name: Already improved today?
         id: fresh
         run: |
           LAST=$(git log -1 --format=%ct --grep='^Self-improvement' || true)
           AGE=$(( $(date +%s) - ${LAST:-0} ))
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$AGE" -lt 72000 ]; then
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$AGE" -lt 21600 ]; then
             echo "Самоулучшение было $((AGE / 3600)) ч назад — пропускаю."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
