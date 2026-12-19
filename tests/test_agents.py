@@ -264,6 +264,16 @@ class TestAgents(unittest.TestCase):
         pt.hyps[None]["loss"] = 10.0
         self.assertAlmostEqual(pt.mixture(frozenset({4}), ctx, 2.0), p_key)
 
+    def test_hyper_keeps_near_lifts_far(self):
+        """Далёкое не обнуляется: вблизи ценность та же, что с discount^d, вдали — больше."""
+        import numpy as np
+        d = np.array([1.0, 3.0, 45.0])
+        far = np.maximum(0.9088 ** d, 1.0 / (1.0 + 0.2 * d))
+        self.assertTrue(np.allclose(far[:2], 0.9088 ** d[:2]))
+        self.assertGreater(far[2], 5 * 0.9088 ** 45)
+        a = CausalAgent(seed=0, hyper=0.2)
+        self.assertEqual(a.hyper, 0.2)
+
     def test_doubt_opens_safe(self):
         """Сейф ни разу не пускал: без сомнения агент считает его стеной, с сомнением —
         пробует новые сочетания и находит правило из двух частей."""

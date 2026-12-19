@@ -21,14 +21,32 @@ jobs:
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+      # минуты Actions у приватного репозитория ограничены: если самоулучшение уже было
+      # меньше 20 часов назад (например, запуск вручную), ночной запуск пропускается
+      - name: Already improved today?
+        id: fresh
+        run: |
+          LAST=$(git log -1 --format=%ct --grep='^Self-improvement' || true)
+          AGE=$(( $(date +%s) - ${LAST:-0} ))
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$AGE" -lt 72000 ]; then
+            echo "Самоулучшение было $((AGE / 3600)) ч назад — пропускаю."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
+        if: steps.fresh.outputs.skip != 'true'
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+        if: steps.fresh.outputs.skip != 'true'
       - run: python -m unittest discover -s tests
+        if: steps.fresh.outputs.skip != 'true'
       - name: Self-improvement
+        if: steps.fresh.outputs.skip != 'true'
         run: python -m asi.improve --generations 6 --proposals 16 --budget 250 | tee improve.log
       - name: Commit accepted changes
+        if: steps.fresh.outputs.skip != 'true'
         run: |
           if git diff --quiet -- asi/agents/improved.json asi/agents/explored.json; then
             echo "Ничего не изменилось — коммитить нечего."
@@ -48,6 +66,7 @@ jobs:
           git pull --rebase -q origin main
           git push
       - name: Send to Telegram
+        if: steps.fresh.outputs.skip != 'true'
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

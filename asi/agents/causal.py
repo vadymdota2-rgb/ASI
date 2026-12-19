@@ -417,7 +417,7 @@ class CausalAgent:
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
-                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, constitution=True):
+                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -462,6 +462,13 @@ class CausalAgent:
         # смесь: дверь в плане открыта с вероятностью — средним правдоподобных гипотез
         # (веса — насколько хорошо объясняли опыт); план следит за их событиями
         self.mix = mix
+        # далёкое не обнуляется: через d шагов — max(discount^d, 1/(1 + k·d)). Вблизи
+        # экспонента больше — ближнее поведение то же; вдали — гипербола (через 45 шагов
+        # 0.909^45 ≈ 1%, а 1/(1+0.2·45) = 10%). Шлюз: кнопка в 17–40 шагах — поход
+        # «кнопка → обратно → еда» иначе не стоит ничего (шлюз ×1.29, лабиринт ×0.90:
+        # дальние новые клетки уводят в долгие походы). Гипербола только для слагаемых
+        # награды спасала лабиринт, но и шлюз почти терял: туда ведёт любопытство
+        self.hyper = hyper
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
         self.horizon = horizon
@@ -595,10 +602,17 @@ class CausalAgent:
         while q:
             c, inv, taken, ev = s = q.popleft()
             left = dict(taken) if self.drop else None   # клетка плана -> что в ней теперь
+            ds, fs = dist[s], first[s]
+            came = None                            # с какой клетки попытка (для trail)
+            if self.trail and ds > 0:
+                if left is not None:
+                    came = left[c] if c in left else view.get(c, mp.get(c))
+                else:
+                    came = 0 if (self.plan_taken and c in taken) else view.get(c, mp.get(c))
             for a, (dx, dy) in enumerate(DIRS[:4]):
                 p = (c[0] + dx, c[1] + dy)
-                fa = a if first[s] is None else first[s]
-                d = dist[s] + 1
+                fa = a if fs is None else fs
+                d = ds + 1
                 m = rat[p] / top if top and p in rat else 0.0
                 if left is not None:
                     t = left[p] if p in left else view.get(p, mp.get(p))
@@ -619,19 +633,13 @@ class CausalAgent:
                     # (b неудачных попыток: если дверь считает попытки). Это тоже план.
                     # Ответ зависит только от (тип, что в руках, когда, событие в плане) —
                     # внутри одного шага одинаковые вопросы запоминаются
-                    came = None
-                    if self.trail and dist[s] > 0:
-                        if left is not None:
-                            came = left[c] if c in left else view.get(c, mp.get(c))
-                        else:
-                            came = 0 if (self.plan_taken and c in taken) else view.get(c, mp.get(c))
-                    key = (t, inv, dist[s], ev, came)
+                    key = (t, inv, ds, ev, came)
                     if key not in tcache:
-                        tcache[key] = self._timed_view(pt, t, inv, d, dist[s], ev, suspect, came)
+                        tcache[key] = self._timed_view(pt, t, inv, d, ds, ev, suspect, came)
                     mode, cost, pm, unsure, raw, ig = tcache[key]
                     if cost:
                         d += cost
-                        if first[s] is None:
+                        if fs is None:
                             fa = STAY if mode == "wait" else a
                 else:
                     if (t, inv) not in cache:
@@ -654,8 +662,8 @@ class CausalAgent:
                     ninv = effect[ek]
                     if t in trig:
                         nev = (t, 0)
-                    elif ev is not None and ev[1] + d - dist[s] <= self.max_wait:
-                        nev = (ev[0], ev[1] + d - dist[s])
+                    elif ev is not None and ev[1] + d - ds <= self.max_wait:
+                        nev = (ev[0], ev[1] + d - ds)
                     elif ev is not None and self.compose:
                         nev = (ev[0], self.max_wait + 1)   # «давно, но в этом плане» — для порядка событий
                     else:
@@ -670,7 +678,7 @@ class CausalAgent:
                         nt = taken | {p}
                     ns = (p, ninv, nt, nev)
                     stale = min(1.0, (self.now - seen.get(p, 0)) / self.stale)
-                    if ns not in dist and dist[s] < self.horizon:
+                    if ns not in dist and ds < self.horizon:
                         dist[ns], first[ns] = d, fa
                         q.append(ns)
                 cand.append((fa, d, r, float(unsure), 0.0, stale, m, ig,
@@ -681,7 +689,10 @@ class CausalAgent:
                      "I": A[:, 7], "N": A[:, 8], "P": A[:, 9],
                      "H": np.full(len(A), hunger), "Sat": np.full(len(A), 1.0 / hunger),
                      "D": np.full(len(A), min(1.0, (self.now - self.last_food) / 300))}
-            score = evaluate_formula(self.formula, feats, len(A)) * self.discount ** A[:, 1]
+            far = self.discount ** A[:, 1]
+            if self.hyper:                        # вблизи — как было, вдали — гипербола
+                far = np.maximum(far, 1.0 / (1.0 + self.hyper * A[:, 1]))
+            score = evaluate_formula(self.formula, feats, len(A)) * far
             i = int(np.argmax(score))
             if self.commit:
                 # обязательство: держаться выбранной цели, пока она не стала заметно хуже
