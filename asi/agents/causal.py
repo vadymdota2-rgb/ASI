@@ -34,6 +34,7 @@ from .envs import DIRS, STAY
 DECAY = 0.98       # забывание в оценке гипотез
 PLAUSIBLE = 1.0    # насколько гипотеза может отставать от лучшей, чтобы ещё считаться
 NO_DATA = 0.5      # штраф гипотезе, у которой нет опыта в нынешней ситуации
+COUNT = 3          # счёт событий: 0, 1, 2, «3 и больше»
 
 
 # Чувства, из которых складывается формула решения (для каждой возможной цели):
@@ -141,6 +142,8 @@ class Passability:
             if kind == "order":              # X был после моего последнего прохода здесь
                 last = ctx["last"]
                 return last.get(h[1], -10**9) > last.get(ctx.get("me"), -10**9)
+            if kind == "count":              # сколько раз был X после моего прохода (до K)
+                return min(ctx.get("counts", {}).get(h[1], 0), h[2])
             if kind == "after":              # X был после Y
                 last = ctx["last"]
                 return last.get(h[1], -10**9) > last.get(h[2], -10**9)
@@ -206,6 +209,8 @@ class Passability:
         self._short = None
         ctx = self._ctx(ctx=ctx)
         ctx = dict(ctx, last=dict(ctx["last"]))
+        if "counts" in ctx:
+            ctx["counts"] = dict(ctx["counts"])
         now = ctx["t"]
         if self.track_info:
             exp_bits = self.info_gain(inv, ctx=ctx) if planned is None else planned
@@ -260,6 +265,8 @@ class Passability:
                 marks = [x for x in ctx["last"] if x not in (0, ctx.get("me")) and x not in self.hyps
                          and x in ctx.get("rare", (x,))]
                 for x in marks:
+                    if "counts" in ctx and ("count", x, COUNT) not in self.hyps:
+                        self.add_item(("count", x, COUNT))
                     for y in marks:
                         # «Y после X» — то же разбиение опыта, что «X после Y»: одна из двух
                         if x != y and ("after", x, y) not in self.hyps and ("after", y, x) not in self.hyps:
@@ -322,10 +329,14 @@ class Passability:
         # Склейки с фазой цикла или номером попытки не собираем: они подгоняются под
         # прошлое, и ценность плана начинает дёргаться от шага к шагу
         items = [n for _, _, n in atoms if not isinstance(n, tuple)][:2]
-        events = [n for _, _, n in atoms if isinstance(n, tuple) and n[0] in ("since", "order", "after")][:top]
+        events = [n for _, _, n in atoms if isinstance(n, tuple)
+                  and n[0] in ("since", "order", "after", "count")][:top]
         pairs = [(a, b) for a in items for b in events]
         if self.grammar:                     # и два события вместе
             pairs += [(a, b) for i, a in enumerate(events) for b in events[i + 1:]]
+            # и «время И событие»: лучшая фаза цикла с лучшими событиями
+            phases = [n for _, _, n in atoms if isinstance(n, tuple) and n[0] == "t"][:1]
+            pairs += [(a, b) for a in phases for b in events]
         for a, b in pairs:
             if ("and", a, b) not in self.hyps and ("and", b, a) not in self.hyps:
                 self.add_item(("and", a, b))
@@ -367,7 +378,7 @@ class Passability:
             self._short = {}
         if simple not in self._short:
             items = [(n, h) for n, h in self.hyps.items()
-                     if not (simple and isinstance(n, tuple) and n[0] in ("order", "after", "and"))]
+                     if not (simple and isinstance(n, tuple) and n[0] in ("order", "after", "count", "and"))]
             lim = min(h["loss"] for _, h in items) + self.no_data + self.plausible + 1e-9
             self._short[simple] = [(n, h) for n, h in items if h["loss"] <= lim]
         return self._short[simple]
@@ -406,12 +417,14 @@ class Passability:
             return f"«{names[n[1]]}» был после моего прохода"
         if n[0] == "after":
             return f"«{names[n[1]]}» был после «{names[n[2]]}»"
+        if n[0] == "count":
+            return f"сколько раз «{names[n[1]]}» после моего прохода"
         return f"({Passability.name_text(n[1], names)}) И ({Passability.name_text(n[2], names)})"
 
     def describe(self, names):
         """Какая гипотеза победила — человеческим языком."""
         name, h = min(self.hyps.items(), key=lambda kv: kv[1]["loss"])
-        if isinstance(name, tuple) and name[0] in ("and", "order", "after"):
+        if isinstance(name, tuple) and name[0] in ("and", "order", "after", "count"):
             ok = [c for c, v in h["counts"].items() if v[1] and v[0] > v[1] / 2]
             return f"зависит от: {self.name_text(name, names)}; проходимо при {ok}"
         if name is None:
@@ -455,8 +468,7 @@ class CausalAgent:
                 m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                 surprise=surprise, periods=periods, events=events,
                                 compose=compose, clean=clean, grammar=grammar,
-                                context=lambda: {"t": agent.now, "last": agent.last_on,
-                                                 "tries": agent.n[t], "me": t})
+                                context=lambda: agent._context(t))
                 m.track_info = agent._need_info or events
                 self[t] = m
                 return m
@@ -503,6 +515,7 @@ class CausalAgent:
         # событие, а два (по порядку): «нажал A, потом B» — иначе такое правило нельзя
         # даже проверить
         self.grammar = grammar
+        self.since = defaultdict(Counter)        # тип -> сколько раз каждый тип после моего прохода
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
         self.horizon = horizon
@@ -521,6 +534,13 @@ class CausalAgent:
         self._need_info = any("I" in fs for _, fs in self.formula)   # считать I, только если нужно
 
     # -- модель
+
+    def _context(self, t):
+        """Ситуация попытки пройти клетку типа t: время, события, номер попытки, счёт."""
+        c = {"t": self.now, "last": self.last_on, "tries": self.n[t], "me": t}
+        if self.grammar:
+            c["counts"] = self.since[t]
+        return c
 
     def _effect(self, t, inv):
         """Что будет в руках после шага в клетку типа t (самые частые наблюдения)."""
@@ -543,19 +563,23 @@ class CausalAgent:
             last = dict(last)
         if came is not None:                     # на эту клетку план вступил шаг назад
             last[came] = self.now + dist_s - 1
+        counts = self.since[t] if self.grammar else None
         if ev is not None and self.grammar:      # несколько событий, новые первыми
-            prev = None
-            for x, age in ev:
+            prev, counts = None, dict(counts)
+            for x, age, k in ev:
                 v = self.now + dist_s - age - 1
                 if prev is not None and v >= prev:
                     v = prev - 1                 # «давно» у обоих: порядок всё равно помнится
                 last[x] = prev = v
+                counts[x] = counts.get(x, 0) + k  # и сколько раз нажал в плане
         elif ev is not None:
             last[ev[0]] = self.now + dist_s - ev[1] - 1
 
         def ctx_at(extra, tries):
-            return {"t": self.now + d - 1 + extra, "last": last, "tries": self.n[t] + tries,
-                    "me": t}
+            c = {"t": self.now + d - 1 + extra, "last": last, "tries": self.n[t] + tries, "me": t}
+            if counts is not None:
+                c["counts"] = counts
+            return c
 
         def opens(c):
             p = pt.mixture(inv, c, self.mix) if self.mix else pt.predict(inv, ctx=c)[0]
@@ -615,6 +639,8 @@ class CausalAgent:
                 return {h[1]}
             if h[0] == "after":
                 return {h[1], h[2]}
+            if h[0] == "count":
+                return {h[1]}
             if h[0] == "and":
                 return events_in(h[1]) | events_in(h[2])
             return set()
@@ -704,16 +730,17 @@ class CausalAgent:
                         effect[ek] = self._effect(t, inv)
                     ninv = effect[ek]
                     if self.grammar:
-                        old = []
-                        for x, age in ev or ():
+                        old, again = [], 0
+                        for x, age, k in ev or ():
                             if x == t and t in trig:
+                                again = k                # нажимаю снова: счёт растёт
                                 continue
                             if age + d - ds <= self.max_wait:
-                                old.append((x, age + d - ds))
+                                old.append((x, age + d - ds, k))
                             elif self.compose:
-                                old.append((x, self.max_wait + 1))
+                                old.append((x, self.max_wait + 1, k))
                         if t in trig:
-                            old.insert(0, (t, 0))
+                            old.insert(0, (t, 0, min(COUNT, again + 1)))
                         nev = tuple(old[:2]) or None
                     elif t in trig:
                         nev = (t, 0)
@@ -784,7 +811,7 @@ class CausalAgent:
             self.target = None                   # не пустило — обязательство снимается
         elif inv - ninv and ninv - inv:          # взял новое, старое ушло из рук: куда?
             self.drops[0 if nobs["view"].get(tgt) in inv - ninv else 1] += 1
-        ctx = {"t": self.now, "last": self.last_on, "tries": self.n[t], "me": t}
+        ctx = self._context(t)
         if self.compose:
             ctx["rare"] = frozenset(x for x, k in self.count.items() if 0 < k <= 2)
         self.n[t] += 1
@@ -801,6 +828,10 @@ class CausalAgent:
         self.pass_[t].learn(inv, moved, ctx, planned=self.promise.pop(t, None))
         if moved:
             self.last_on[t] = self.now
+            if self.grammar:                     # счёт: ещё один раз «t» после прохода каждого типа
+                for d in self.count:
+                    self.since[d][t] += 1
+                self.since[t] = Counter()
             if t in self.doubted:
                 self.doubted.discard(t)
                 self.pass_[t].undoubt()

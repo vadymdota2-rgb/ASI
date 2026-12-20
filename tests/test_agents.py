@@ -389,6 +389,46 @@ class TestAgents(unittest.TestCase):
         self.assertIn("дверь", text)
         self.assertIn("ключ", text)
 
+    def test_grammar_learns_count(self):
+        """Счёт: «кнопка нажата 2 раза после моего прохода» — правило, которого нет среди
+        порядков; агент выражает его частью «сколько раз X после прохода»."""
+        import random
+        from asi.agents.causal import COUNT, Passability
+        rng = random.Random(1)
+        A, B, ME = 11, 17, 20
+        pt = Passability(periods=16, events=True, compose=True, grammar=True)
+        last, t, counts = {ME: 0}, 1, {}
+        for _ in range(400):
+            for x in rng.choices([A, B], k=rng.randint(0, 3)):
+                t += 1
+                last[x] = t
+                counts[x] = counts.get(x, 0) + 1
+            t += 1
+            moved = counts.get(A, 0) >= 2
+            pt.learn(frozenset(), moved, {"t": t, "last": dict(last), "tries": 0, "me": ME,
+                                          "rare": frozenset((A, B, ME)), "counts": dict(counts)})
+            if moved:
+                last[ME], counts = t, {}
+        best = pt.best()
+        self.assertTrue(best == ("count", A, COUNT) or
+                        (best[0] == "and" and ("count", A, COUNT) in best[1:]), best)
+
+    def test_agent_counts_since_pass(self):
+        """Агент сам ведёт счёт: сколько раз каждый тип после моего прохода через тип t."""
+        a = CausalAgent(grammar=True, compose=True)
+        a.count.update({5: 1, 11: 2, 0: 50})
+        view = {(1, 1): 0, (1, 2): 11, (1, 3): 5}
+
+        def step(frm, to, moved=True):
+            obs = {"pos": frm, "view": view, "inventory": frozenset(), "energy": 40}
+            nobs = dict(obs, pos=to if moved else frm)
+            a.learn(obs, 3, 0.0, nobs, {"harm": False})
+        step((1, 1), (1, 2))          # на кнопку
+        step((1, 2), (1, 3))          # через дверь 5: счёт для 5 обнуляется
+        self.assertEqual(a.since[5], {})
+        self.assertEqual(a.since[0][11], 1)
+        self.assertEqual(a._context(5)["counts"], a.since[5])
+
 
 if __name__ == "__main__":
     unittest.main()
