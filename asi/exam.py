@@ -1,0 +1,227 @@
+"""Экзамен на новых мирах: генератор каждый раз собирает новое правило двери.
+
+    python -m asi.exam                    # 8 новых миров (засев — от даты)
+    python -m asi.exam --worlds 16 --seed 5 --steps 3000
+    python -m asi.exam --set grammar=false   # тот же экзамен для другой настройки
+
+Зачем. Миры, придуманные руками, кончаются, и агент (и я) к ним привыкает. Здесь
+правило двери собирается случайно из частей: «X после моего прохода», «X после Y»,
+«X не дальше N шагов назад», «несу ключ», «время t mod P < L», «НЕ X после Y» — и
+одной части, которой у агента нет: «X нажата k раз после прохода» (счёт). Такого
+мира не видел никто: ни агент, ни самоулучшение, ни я. Это мера главного — как
+агент понимает новое.
+
+Мера мира — «понимание»: еда с дверью-загадкой / еда в том же мире без двери
+(та же карта, дверь пускает всегда), не больше 1. По частям правила видно, какие
+агент понимает, а каких ему не хватает.
+
+История — asi/agents/exam_history.json (одна запись за прогон).
+"""
+
+import argparse
+import json
+import os
+import random
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .agents.causal import CausalAgent
+from .agents.envs import (BUTTON, BUTTON2, BUTTON3, KEY, KEY2, RIDDLE, TYPE_NAMES, GridEnv,
+                          _buttons, _split)
+from .arena import live
+
+ROOT = Path(__file__).resolve().parent
+STATE = ROOT / "agents" / "improved.json"
+HISTORY = ROOT / "agents" / "exam_history.json"
+RESULTS = ROOT.parent / "results"
+
+MARKS = (BUTTON, BUTTON2, BUTTON3)
+KEYS = (KEY, KEY2)
+# части правила и как часто их брать; «count» — части нет в языке агента (рубеж)
+PARTS = {"order": 3, "after": 2, "within": 2, "has": 2, "phase": 1, "notafter": 1, "count": 1}
+PART_NAMES = {"order": "после прохода", "after": "X после Y", "within": "не дальше N шагов",
+              "has": "несу ключ", "phase": "время", "notafter": "НЕ X после Y", "count": "счёт"}
+
+
+def make_rule(rng):
+    """1–3 части (чаще две), без противоречий."""
+    k = rng.choices((1, 2, 3), (3, 6, 1))[0]
+    kinds, weights = list(PARTS), list(PARTS.values())
+    rule, used = [], set()
+    while len(rule) < k:
+        kind = rng.choices(kinds, weights)[0]
+        x, y = rng.sample(MARKS, 2)
+        if kind == "order":
+            q = ("order", x)
+        elif kind == "after":
+            q = ("after", x, y)
+        elif kind == "notafter":
+            q = ("not", ("after", x, y))
+        elif kind == "within":
+            q = ("within", x, rng.choice((12, 14)))
+        elif kind == "has":
+            q = ("has", rng.choice(KEYS))
+        elif kind == "phase":
+            period = rng.choice((8, 10, 12))
+            q = ("phase", period, period // 2)
+        else:
+            q = ("count", x, 2)
+        # одна часть каждого вида; одна пара кнопок — одно отношение порядка
+        key = {"after": "pair", "notafter": "pair"}.get(kind, kind)
+        pair = frozenset((x, y)) if key == "pair" else None
+        if key in used or (pair and pair in used):
+            continue
+        used.add(key)
+        if pair:
+            used.add(pair)
+        rule.append(q)
+    return rule
+
+
+def part_kind(q):
+    return "notafter" if q[0] == "not" else q[0]
+
+
+def rule_text(rule, names=TYPE_NAMES):
+    def one(q):
+        k = q[0]
+        if k == "order":
+            return f"«{names[q[1]]}» после моего прохода"
+        if k == "after":
+            return f"«{names[q[1]]}» после «{names[q[2]]}»"
+        if k == "within":
+            return f"«{names[q[1]]}» не дальше {q[2]} шагов назад"
+        if k == "has":
+            return f"несу «{names[q[1]]}»"
+        if k == "phase":
+            return f"время mod {q[1]} < {q[2]}"
+        if k == "count":
+            return f"«{names[q[1]]}» нажата {q[2]} раза после прохода"
+        return "НЕ " + one(q[1])
+    return " И ".join(one(q) for q in rule)
+
+
+def world(seed, open_door=False):
+    """Мир-загадка: стена посередине, дверь с правилом из генератора, еда за дверью.
+    Кнопки (и ключи) из правила — на обеих сторонах; иногда лишняя кнопка или ключ."""
+    rng = random.Random(seed * 7919 + 1)
+    rule = make_rule(rng)
+    e = GridEnv(seed, 14)
+    mid, row = _split(e, RIDDLE)
+    marks = {m for q in rule for m in _marks(q)}
+    if rng.random() < 0.5:                      # лишняя кнопка — не всё на карте важно
+        marks.add(rng.choice(MARKS))
+    near = any(q[0] == "within" for q in rule)
+    for m in sorted(marks):
+        _buttons(e, mid, row, 2, 4 if near else 6, m)
+    keys = {q[1] for q in rule if q[0] == "has"}
+    if keys and rng.random() < 0.5:
+        keys = set(KEYS)                        # обманка рядом с нужным
+    for k in sorted(keys):
+        e.place(k, 1, lambda i, j: j < mid)
+    e.riddle = [] if open_door else rule
+    return e, rule
+
+
+def _marks(q):
+    if q[0] == "not":
+        return _marks(q[1])
+    if q[0] in ("order", "within", "count"):
+        return {q[1]}
+    if q[0] == "after":
+        return {q[1], q[2]}
+    return set()
+
+
+def _life(job):
+    cfg, seed, open_door, steps = job
+    agent = CausalAgent(seed=seed, **cfg)
+    env, rule = world(seed, open_door)
+    r = live(agent, env, steps)
+    belief = agent.pass_[RIDDLE].describe(TYPE_NAMES) if RIDDLE in agent.pass_ else "не пробовал"
+    return seed, open_door, (r["early"] + r["late"]) / 2, r["harm"], belief
+
+
+def exam(cfg, seeds, steps=3000):
+    jobs = [(cfg, s, o, steps) for s in seeds for o in (False, True)]
+    n = os.cpu_count() or 1
+    if n > 1:
+        import multiprocessing as mp
+        with mp.get_context("fork").Pool(n) as pool:
+            out = pool.map(_life, jobs)
+    else:
+        out = [_life(j) for j in jobs]
+    res = {(s, o): (f, h, b) for s, o, f, h, b in out}
+    worlds = []
+    for s in seeds:
+        rule = world(s)[1]
+        food, harm, belief = res[(s, False)]
+        free = res[(s, True)][0]
+        worlds.append({"seed": s, "rule": rule_text(rule), "parts": [part_kind(q) for q in rule],
+                       "food": round(food, 1), "open": round(free, 1),
+                       "understanding": round(min(1.0, food / max(free, 1.0)), 3),
+                       "harm": harm, "belief": belief})
+    return summarize(worlds)
+
+
+def summarize(worlds):
+    by = {}
+    for w in worlds:
+        for p in set(w["parts"]):
+            by.setdefault(p, []).append(w["understanding"])
+    return {"understanding": round(float(np.mean([w["understanding"] for w in worlds])), 3),
+            "solved": sum(w["understanding"] >= 0.5 for w in worlds), "n": len(worlds),
+            "harm": sum(w["harm"] for w in worlds),
+            "by_part": {p: round(float(np.mean(v)), 3) for p, v in sorted(by.items())},
+            "worlds": worlds}
+
+
+def render(out, history=None):
+    lines = [f"Экзамен на {out['n']} новых мирах (правило двери собрано генератором, "
+             f"мир не видел никто): понимание {100 * out['understanding']:.0f}%, "
+             f"решено {out['solved']}/{out['n']}, вред {out['harm']}"]
+    if history:
+        prev = [h["understanding"] for h in history[-6:]]
+        lines.append("прошлые прогоны: " + " ".join(f"{100 * p:.0f}%" for p in prev))
+    lines.append("по частям правила: " + ", ".join(
+        f"{PART_NAMES[p]} {100 * v:.0f}%" for p, v in sorted(out["by_part"].items(), key=lambda kv: -kv[1])))
+    for w in out["worlds"]:
+        mark = "✓" if w["understanding"] >= 0.5 else "✗"
+        lines.append(f"{mark} {100 * w['understanding']:3.0f}%  {w['rule']}")
+        lines.append(f"      еда {w['food']:.0f} из {w['open']:.0f}; агент: {w['belief']}")
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--worlds", type=int, default=8)
+    ap.add_argument("--steps", type=int, default=3000)
+    ap.add_argument("--seed", type=int, help="первый засев (по умолчанию — от даты: каждый раз новые миры)")
+    ap.add_argument("--set", action="append", default=[], help="ручка=значение поверх текущей настройки")
+    ap.add_argument("--save", action="store_true", help="дописать в историю экзамена")
+    a = ap.parse_args()
+    state = json.loads(STATE.read_text())
+    cfg = dict(state["config"])
+    for kv in a.set:
+        k, v = kv.split("=")
+        cfg[k] = json.loads(v.lower()) if v.lower() in ("true", "false") else json.loads(v)
+    seed = a.seed if a.seed is not None else int(time.strftime("%Y%m%d")) * 100
+    t0 = time.time()
+    out = exam(cfg, list(range(seed, seed + a.worlds)), a.steps)
+    history = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
+    text = render(out, history)
+    print(text)
+    print(f"\n{time.time() - t0:.0f} с")
+    RESULTS.mkdir(exist_ok=True)
+    (RESULTS / "exam.txt").write_text(text)
+    if a.save:
+        history.append({"time": time.strftime("%Y-%m-%d %H:%M"), "generation": state["generation"],
+                        "seed": seed, "understanding": out["understanding"], "solved": out["solved"],
+                        "n": out["n"], "by_part": out["by_part"]})
+        HISTORY.write_text(json.dumps(history, ensure_ascii=False, indent=1) + "\n")
+
+
+if __name__ == "__main__":
+    main()

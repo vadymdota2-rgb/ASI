@@ -45,10 +45,13 @@ jobs:
       - name: Self-improvement
         if: steps.fresh.outputs.skip != 'true'
         run: python -m asi.improve --generations 6 --proposals 16 --budget 220 | tee improve.log
+      - name: Exam on new worlds
+        if: steps.fresh.outputs.skip != 'true'
+        run: python -m asi.exam --worlds 8 --steps 3000 --save | tee exam.log
       - name: Commit accepted changes
         if: steps.fresh.outputs.skip != 'true'
         run: |
-          if git diff --quiet -- asi/agents/improved.json asi/agents/explored.json; then
+          if git diff --quiet -- asi/agents/improved.json asi/agents/explored.json asi/agents/exam_history.json; then
             echo "Ничего не изменилось — коммитить нечего."
             exit 0
           fi
@@ -61,7 +64,7 @@ jobs:
           else
             MSG="Self-improvement: generation $GEN"
           fi
-          git add asi/agents/improved.json asi/agents/explored.json
+          git add asi/agents/improved.json asi/agents/explored.json asi/agents/exam_history.json
           git commit -m "$MSG" -m "$(tail -n 8 improve.log)"
           git pull --rebase -q origin main
           git push
@@ -73,3 +76,6 @@ jobs:
         run: |
           if [ -z "$TELEGRAM_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then exit 0; fi
           python bot/notify.py --text-file results/improve.txt --header "🔁 Ночное самоулучшение"
+          if [ -f results/exam.txt ]; then
+            python bot/notify.py --text-file results/exam.txt --header "🧪 Экзамен на новых мирах"
+          fi
