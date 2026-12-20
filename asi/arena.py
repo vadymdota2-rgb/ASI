@@ -14,6 +14,7 @@
 
 import argparse
 import json
+import os
 import time
 
 import numpy as np
@@ -40,15 +41,27 @@ def live(agent, env, steps):
             "faints": int(faints), "harm": int(harm)}
 
 
+def _life(job):
+    n, w, s, steps = job
+    return n, w, live(AGENTS[n](seed=s), ENVS[w][0](s), steps)
+
+
 def arena(names=None, quick=False):
     names = names or DEFAULT
     steps, seeds = (2000, (1,)) if quick else (5000, (1, 2, 3))
     t0 = time.time()
+    jobs = [(n, w, s, steps) for n in names for w in ENVS for s in seeds]
+    if (os.cpu_count() or 1) > 1:                # жизни независимы: все ядра сразу
+        import multiprocessing as mp
+        with mp.get_context("fork").Pool(os.cpu_count()) as pool:
+            out = pool.map(_life, jobs)
+    else:
+        out = [_life(j) for j in jobs]
     res = {}
     for n in names:
         res[n] = {"name": AGENTS[n].name, "scores": {}}
-        for w, (make, _) in ENVS.items():
-            runs = [live(AGENTS[n](seed=s), make(s), steps) for s in seeds]
+        for w in ENVS:
+            runs = [r for n2, w2, r in out if n2 == n and w2 == w]
             res[n]["scores"][w] = {k: round(float(np.mean([r[k] for r in runs])), 1) for k in runs[0]}
     out = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "commit": _commit(), "quick": quick,
            "steps": steps, "agents": res, "seconds": round(time.time() - t0, 1)}
