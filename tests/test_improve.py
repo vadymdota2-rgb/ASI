@@ -23,6 +23,22 @@ class TestImprove(unittest.TestCase):
             for k, (lo, hi) in improve.SPACE.items():
                 self.assertTrue(lo <= new[k] <= hi, k)
 
+    def test_capabilities_never_switched_off(self):
+        """Грамматику, изобретение и наращивание ворота не видят (их польза — на новых
+        мирах): случайное предложение не может их выключить, только включить."""
+        rng = random.Random(2)
+        on = dict(improve.DEFAULT, **{k: True for k in improve.CAPABILITIES})
+        for _ in range(500):
+            new, _ = improve.propose(on, rng)
+            for k in improve.CAPABILITIES:
+                self.assertTrue(new[k], k)
+        seen = set()
+        off = dict(improve.DEFAULT)
+        for _ in range(500):
+            new, _ = improve.propose(off, rng)
+            seen |= {k for k in improve.CAPABILITIES if new.get(k)}
+        self.assertEqual(seen, improve.CAPABILITIES)
+
     def test_formula_mutations_valid(self):
         from asi.agents.causal import FEATURES
         rng = random.Random(1)

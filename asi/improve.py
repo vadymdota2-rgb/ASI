@@ -74,6 +74,11 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
 # ставится вручную после проверки «результат тот же» (шаг 4.15)
 BOOLS = {"events", "compose", "clean", "trail", "drop", "grammar", "invent", "grow"}
 INTS = {"stale", "horizon", "periods", "doubt"}
+# способности, принятые по правилу способностей (шаги 4.17–4.22): их польза — на новых
+# мирах и загадках, которых ворота не видят. Случайное «выключить» ворота пропустили бы
+# за шум на знакомых мирах, и агент молча потерял бы умение. Самоулучшение их только
+# включает; выключить можно лишь вручную, с проверкой на новых мирах и экзамене
+CAPABILITIES = {"grammar", "invent", "grow"}
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
 
 
@@ -182,7 +187,8 @@ def propose(cfg, rng):
             what += "; " + what2
         return new, "формула: " + what
     keys = rng.sample(sorted(k for k in list(SPACE) + sorted(BOOLS)
-                             if not ("formula" in cfg and k in ("explore", "experiment"))),
+                             if not ("formula" in cfg and k in ("explore", "experiment"))
+                             and not (k in CAPABILITIES and cfg.get(k))),
                       rng.choice([1, 1, 2]))
     parts = []
     for k in keys:

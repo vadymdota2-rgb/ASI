@@ -199,7 +199,7 @@ class Passability:
         return out
 
     def _try_part(self, item):
-        """Потери части на прошлом опыте (как у add_item), без добавления."""
+        """Гипотеза, обученная на прошлом опыте (без добавления в модель)."""
         h = self._fresh()
         for inv, moved, ctx in self.hist:
             cond = self._cond(item, inv, ctx)
@@ -290,13 +290,7 @@ class Passability:
     def add_item(self, item):
         if item in self.hyps:
             return
-        h = self._fresh()
-        for inv, moved, ctx in self.hist:     # новая гипотеза проверяется и на прошлом опыте
-            cond = self._cond(item, inv, ctx)
-            p = self._p(h, cond, ctx["t"])
-            h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
-            self._add(h, cond, moved, ctx["t"])
-        self.hyps[item] = h
+        self.hyps[item] = self._try_part(item)   # новая гипотеза проверяется и на прошлом опыте
         self._short = None
 
     def _contradiction(self):
@@ -358,7 +352,7 @@ class Passability:
             self.hist.pop(0)
         for name, h in self.hyps.items():
             cond = self._cond(name, inv, ctx)
-            p = self._p(h, cond)
+            p = self._p(h, cond, now)
             h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
             self._add(h, cond, moved, now)
         self._short = None
@@ -958,7 +952,6 @@ class CausalAgent:
         self.rew[t] += r
         if r > 0:
             self.last_food = self.now
-        if r > 0:
             self.reward_at[tgt] += 1
         self.harm[t] += ev["harm"]
         for i in ninv - inv:
@@ -975,8 +968,8 @@ class CausalAgent:
         if moved:
             self.last_on[t] = self.now
             if self.grammar:                     # счёт: ещё один раз «t» после прохода каждого типа
-                for d in self.count:
-                    self.since[d][t] += 1
+                for x in self.count:
+                    self.since[x][t] += 1
                 self.since[t] = Counter()
             if t in self.doubted:
                 self.doubted.discard(t)
