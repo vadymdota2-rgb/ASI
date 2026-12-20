@@ -327,6 +327,43 @@ class TestAgents(unittest.TestCase):
         self.assertEqual(best[0], "and")
         self.assertIn(KEY2, best[1:])
 
+    def test_code_lock_rule(self):
+        """Кодовый замок: A после моего прохода, B после A — иначе не пускает."""
+        from asi.agents.envs import code_lock, CODE
+        e = code_lock(3)
+        door = next((i, j) for i in range(e.n) for j in range(e.n) if e.grid[i][j] == CODE)
+        e.pos = (door[0], door[1] - 1)
+        for b1, b2, ok in ((-10**9, -10**9, False), (5, 3, False), (3, 5, True)):
+            e.pos, e.last_code = (door[0], door[1] - 1), 0
+            e.last_button, e.last_button2 = b1, b2
+            e.t = 10
+            e.step(3)
+            self.assertEqual(e.pos == door, ok, (b1, b2))
+
+    def test_grammar_composes_order_of_two_events(self):
+        """Грамматика: из частей «X после Y» собирается правило кодового замка."""
+        import random
+        from asi.agents.causal import Passability
+        rng = random.Random(0)
+        A, B, ME = 11, 17, 18
+        pt = Passability(periods=16, events=True, compose=True, grammar=True)
+        last, t = {ME: 0}, 1
+        for _ in range(400):
+            for x in rng.sample([A, B], rng.randint(0, 2)):   # нажал что-то в каком-то порядке
+                t += 1
+                last[x] = t
+            t += 1
+            moved = last[ME] < last.get(A, -1) < last.get(B, -1)
+            pt.learn(frozenset(), moved, {"t": t, "last": dict(last), "tries": 0, "me": ME,
+                                          "rare": frozenset((A, B, ME))})
+            if moved:
+                last[ME] = t
+        best = pt.best()
+        self.assertEqual(best[0], "and")
+        parts = {best[1], best[2]}
+        self.assertIn(("order", A), parts)
+        self.assertTrue(("after", B, A) in parts or ("after", A, B) in parts, best)
+
 
 if __name__ == "__main__":
     unittest.main()

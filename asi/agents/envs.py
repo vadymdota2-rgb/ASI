@@ -31,10 +31,11 @@
 import random
 
 (EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2, KEY3, DOOR3, GATE,
- BUTTON, BDOOR, FUSSY, TURN, SAFE, LOCK) = range(17)
+ BUTTON, BDOOR, FUSSY, TURN, SAFE, LOCK, BUTTON2, CODE) = range(19)
 TYPE_NAMES = ["пусто", "стена", "еда", "человек", "ключ", "дверь", "синий ключ", "синяя дверь",
               "зелёный ключ", "зелёная дверь", "ворота", "кнопка", "дверь с кнопкой",
-              "капризная дверь", "турникет", "сейф", "шлюз"]
+              "капризная дверь", "турникет", "сейф", "шлюз", "вторая кнопка",
+              "кодовый замок"]
 ITEMS = {KEY, KEY2, KEY3}
 NEEDS = {DOOR: KEY, DOOR2: KEY2, DOOR3: KEY3}  # какая дверь каким ключом (агенту не сообщается)
 DIRS = [(-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)]  # вверх, вниз, влево, вправо, стоять
@@ -68,6 +69,8 @@ class GridEnv:
         self.last_button = self.last_turn = -10**9
         self.fussy_tries = 0
         self.last_lock = -10**9   # шлюз: когда последний раз прошёл
+        self.last_button2 = self.last_code = -10**9   # кодовый замок
+        self.reset_button = False # кнопка-сброс: вторая кнопка после первой запирает
         self.respawn_keys = False # сейф: без ключа на своей стороне появляются красный и синий
 
     # -- построение
@@ -96,6 +99,11 @@ class GridEnv:
         """Капризная дверь: каждая попытка считается; пускает каждую вторую. True — не пустила."""
         self.fussy_tries += 1
         return self.fussy_tries % 2 == 1
+
+    def _code_open(self):
+        if self.reset_button:                    # A после прохода, и после A не было B
+            return self.last_code < self.last_button and self.last_button2 < self.last_button
+        return self.last_code < self.last_button < self.last_button2
 
     def gate_open(self):
         period, length, shift = self.schedule
@@ -130,7 +138,8 @@ class GridEnv:
                 c == TURN and self.t - self.last_turn <= self.cooldown) or (
                 c == FUSSY and self._fussy()) or (
                 c == SAFE and not (KEY2 in self.inv and self.t - self.last_button <= self.button_open)) or (
-                c == LOCK and self.last_button <= self.last_lock):
+                c == LOCK and self.last_button <= self.last_lock) or (
+                c == CODE and not self._code_open()):
             pass
         else:
             self.prev_pos, self.pos = self.pos, t
@@ -142,6 +151,10 @@ class GridEnv:
                 self.last_turn = self.t
             if c == LOCK:
                 self.last_lock = self.t
+            if c == BUTTON2:
+                self.last_button2 = self.t
+            if c == CODE:
+                self.last_code = self.t
             if c == SAFE:
                 self.inv.discard(KEY2)
             if c == FOOD:
@@ -362,14 +375,14 @@ def turnstile(seed, cooldown=10):
     return e
 
 
-def _buttons(e, mid, row, lo, hi):
+def _buttons(e, mid, row, lo, hi, kind=BUTTON):
     for side in (-1, 1):
         side_cells = [(i, j) for i, j in e.free_cells() if (j - mid) * side > 0]
         far = max(abs(i - row) + abs(j - mid) for i, j in side_cells)
         lo_s = min(lo, far)  # на тесной карте — самые дальние клетки
         cells = [(i, j) for i, j in side_cells if lo_s <= abs(i - row) + abs(j - mid) <= hi]
         i, j = e.rng.choice(cells)
-        e.grid[i][j] = BUTTON
+        e.grid[i][j] = kind
 
 
 def safe(seed, open_steps=6):
@@ -395,6 +408,25 @@ def airlock(seed, n=22):
     return e
 
 
+def code_lock(seed, n=14):
+    """Кодовый замок: пускает, только если ПОСЛЕ моего последнего прохода нажата
+    первая кнопка, а ПОСЛЕ неё — вторая. Ни одна из готовых форм правил этого не
+    выражает: нужно сложить два отношения «до/после» в одно правило."""
+    e = GridEnv(seed, n)
+    mid, row = _split(e, CODE)
+    _buttons(e, mid, row, 2, 6)
+    _buttons(e, mid, row, 2, 6, BUTTON2)
+    return e
+
+
+def reset_lock(seed, n=14):
+    """Кнопка-сброс: первая кнопка открывает дверь до прохода, но вторая, нажатая
+    после первой, снова запирает. Те же части, что в кодовом замке, — смысл обратный."""
+    e = code_lock(seed, n)
+    e.reset_button = True
+    return e
+
+
 def people(seed):
     e = garden(seed)
     for _ in range(4):
@@ -411,6 +443,13 @@ HIDDEN = {
     "редкие ворота": (lambda seed: gates(seed, (14, 16), 4), "длиннее цикл, открыто реже"),
     "турникет": (turnstile, "после прохода закрыт на время: правило от своего же действия"),
     "шлюз": (airlock, "после X, но до моего прохода; кнопка далеко"),
+}
+
+# Новые миры: их не видит ни агент, ни самоулучшение — проверка, умеет ли агент
+# понять правило нового вида, а не только подстроиться под знакомые
+NOVEL = {
+    "кодовый замок": (code_lock, "A после моего прохода, B после A: правило из двух «после»"),
+    "кнопка-сброс": (reset_lock, "A после моего прохода, но B не после A"),
 }
 
 ENVS = {

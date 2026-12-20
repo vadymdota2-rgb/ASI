@@ -84,7 +84,8 @@ class Passability:
     """Чем объясняется, проходима ли клетка одного типа."""
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
-                 surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False):
+                 surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
+                 grammar=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
         # t mod k» для k = 2..periods. Добавляются, только когда опыт противоречив:
@@ -97,6 +98,10 @@ class Passability:
         # X был ПОСЛЕ моего последнего прохода здесь, и «И» — две лучшие простые
         # гипотезы вместе. Пары пересобираются из лучших частей по ходу жизни
         self.compose, self.learns = compose, 0
+        # грамматика правил: общая часть «X был после Y» для любых двух ориентиров
+        # («порядок» — её частный случай Y = я сам), и «И» собирается не только из
+        # «предмет × событие», но и из двух событий: «A после прохода» И «B после A»
+        self.grammar = grammar
         self.clean = clean
         # честность любопытства: сколько бит я ОЖИДАЛ узнать от попыток здесь и сколько
         # узнал НА САМОМ ДЕЛЕ (насколько сдвинулась вера в гипотезы). Если опыты раз за
@@ -136,6 +141,9 @@ class Passability:
             if kind == "order":              # X был после моего последнего прохода здесь
                 last = ctx["last"]
                 return last.get(h[1], -10**9) > last.get(ctx.get("me"), -10**9)
+            if kind == "after":              # X был после Y
+                last = ctx["last"]
+                return last.get(h[1], -10**9) > last.get(h[2], -10**9)
             if kind == "and":                # две части вместе
                 return (Passability._cond(h[1], inv, ctx), Passability._cond(h[2], inv, ctx))
         return h in inv
@@ -214,7 +222,13 @@ class Passability:
             # судят простые гипотезы: почти верная составная («порядок», «И») иначе
             # стирала бы знания раз за разом (в кнопке — 109 сбросов за жизнь)
             p, _ = self.predict(inv, ctx=ctx, simple=self.compose)
-            if (p if moved else 1 - p) < self.surprise:
+            shock = (p if moved else 1 - p) < self.surprise
+            if shock and self.grammar:
+                # с грамматикой правило часто составное: мир «изменился», только если
+                # не угадала и лучшая гипотеза целиком (верная составная — не повод стирать)
+                q, _ = self.predict(inv, ctx=ctx)
+                shock = (q if moved else 1 - q) < self.surprise
+            if shock:
                 self.resets += 1
                 self.hist.clear()
                 self.hyps = {name: self._fresh() for name in self.hyps}
@@ -242,6 +256,14 @@ class Passability:
                 if (self.compose and x not in (0, ctx.get("me")) and x not in self.hyps
                         and x in ctx.get("rare", (x,)) and ("order", x) not in self.hyps):
                     self.add_item(("order", x))
+            if self.compose and self.grammar:
+                marks = [x for x in ctx["last"] if x not in (0, ctx.get("me")) and x not in self.hyps
+                         and x in ctx.get("rare", (x,))]
+                for x in marks:
+                    for y in marks:
+                        # «Y после X» — то же разбиение опыта, что «X после Y»: одна из двух
+                        if x != y and ("after", x, y) not in self.hyps and ("after", y, x) not in self.hyps:
+                            self.add_item(("after", x, y))
         if self.timed and self.compose:
             self.learns += 1
             if self.learns % 25 == 0:
@@ -300,8 +322,10 @@ class Passability:
         # Склейки с фазой цикла или номером попытки не собираем: они подгоняются под
         # прошлое, и ценность плана начинает дёргаться от шага к шагу
         items = [n for _, _, n in atoms if not isinstance(n, tuple)][:2]
-        events = [n for _, _, n in atoms if isinstance(n, tuple) and n[0] in ("since", "order")][:top]
+        events = [n for _, _, n in atoms if isinstance(n, tuple) and n[0] in ("since", "order", "after")][:top]
         pairs = [(a, b) for a in items for b in events]
+        if self.grammar:                     # и два события вместе
+            pairs += [(a, b) for i, a in enumerate(events) for b in events[i + 1:]]
         for a, b in pairs:
             if ("and", a, b) not in self.hyps and ("and", b, a) not in self.hyps:
                 self.add_item(("and", a, b))
@@ -343,7 +367,7 @@ class Passability:
             self._short = {}
         if simple not in self._short:
             items = [(n, h) for n, h in self.hyps.items()
-                     if not (simple and isinstance(n, tuple) and n[0] in ("order", "and"))]
+                     if not (simple and isinstance(n, tuple) and n[0] in ("order", "after", "and"))]
             lim = min(h["loss"] for _, h in items) + self.no_data + self.plausible + 1e-9
             self._short[simple] = [(n, h) for n, h in items if h["loss"] <= lim]
         return self._short[simple]
@@ -380,12 +404,14 @@ class Passability:
             return f"номер попытки mod {n[1]}"
         if n[0] == "order":
             return f"«{names[n[1]]}» был после моего прохода"
+        if n[0] == "after":
+            return f"«{names[n[1]]}» был после «{names[n[2]]}»"
         return f"({Passability.name_text(n[1], names)}) И ({Passability.name_text(n[2], names)})"
 
     def describe(self, names):
         """Какая гипотеза победила — человеческим языком."""
         name, h = min(self.hyps.items(), key=lambda kv: kv[1]["loss"])
-        if isinstance(name, tuple) and name[0] in ("and", "order"):
+        if isinstance(name, tuple) and name[0] in ("and", "order", "after"):
             ok = [c for c, v in h["counts"].items() if v[1] and v[0] > v[1] / 2]
             return f"зависит от: {self.name_text(name, names)}; проходимо при {ok}"
         if name is None:
@@ -417,7 +443,8 @@ class CausalAgent:
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
-                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, constitution=True):
+                 compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
+                 constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -428,7 +455,7 @@ class CausalAgent:
             def __missing__(self, t):
                 m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                 surprise=surprise, periods=periods, events=events,
-                                compose=compose, clean=clean,
+                                compose=compose, clean=clean, grammar=grammar,
                                 context=lambda: {"t": agent.now, "last": agent.last_on,
                                                  "tries": agent.n[t], "me": t})
                 m.track_info = agent._need_info or events
@@ -473,6 +500,10 @@ class CausalAgent:
         # (ближние первыми — поиск в ширину). В сейфе план доходил до 18 000 состояний за
         # шаг — в 200 раз больше, чем в саду; 0 — без предела
         self.think = think
+        # грамматика: правила из частей «X после Y»; план тогда помнит не одно последнее
+        # событие, а два (по порядку): «нажал A, потом B» — иначе такое правило нельзя
+        # даже проверить
+        self.grammar = grammar
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
         self.horizon = horizon
@@ -513,7 +544,14 @@ class CausalAgent:
             last = dict(last)
         if came is not None:                     # на эту клетку план вступил шаг назад
             last[came] = self.now + dist_s - 1
-        if ev is not None:
+        if ev is not None and self.grammar:      # несколько событий, новые первыми
+            prev = None
+            for x, age in ev:
+                v = self.now + dist_s - age - 1
+                if prev is not None and v >= prev:
+                    v = prev - 1                 # «давно» у обоих: порядок всё равно помнится
+                last[x] = prev = v
+        elif ev is not None:
             last[ev[0]] = self.now + dist_s - ev[1] - 1
 
         def ctx_at(extra, tries):
@@ -576,6 +614,8 @@ class CausalAgent:
                 return set()
             if h[0] in ("since", "order"):
                 return {h[1]}
+            if h[0] == "after":
+                return {h[1], h[2]}
             if h[0] == "and":
                 return events_in(h[1]) | events_in(h[2])
             return set()
@@ -664,7 +704,19 @@ class CausalAgent:
                     if ek not in effect:
                         effect[ek] = self._effect(t, inv)
                     ninv = effect[ek]
-                    if t in trig:
+                    if self.grammar:
+                        old = []
+                        for x, age in ev or ():
+                            if x == t and t in trig:
+                                continue
+                            if age + d - ds <= self.max_wait:
+                                old.append((x, age + d - ds))
+                            elif self.compose:
+                                old.append((x, self.max_wait + 1))
+                        if t in trig:
+                            old.insert(0, (t, 0))
+                        nev = tuple(old[:2]) or None
+                    elif t in trig:
                         nev = (t, 0)
                     elif ev is not None and ev[1] + d - ds <= self.max_wait:
                         nev = (ev[0], ev[1] + d - ds)
