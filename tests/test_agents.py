@@ -447,6 +447,40 @@ class TestAgents(unittest.TestCase):
         step(False)
         self.assertEqual((a.fresh[5], a.streak[5]), (2, 2))
 
+    def test_bricks_semantics(self):
+        """Кирпичи: «время a минус время b в окне (0, k]» и «счёт mod m»."""
+        from asi.agents.causal import Passability as P
+        ctx = {"last": {11: 10, 17: 15, 20: 3}, "me": 20, "counts": {11: 3}}
+        self.assertTrue(P._cond(("prog", ("dt", 17, 11), ("in", 8)), None, ctx))
+        self.assertFalse(P._cond(("prog", ("dt", 17, 11), ("in", 4)), None, ctx))
+        self.assertFalse(P._cond(("prog", ("dt", 11, 17), ("in", None)), None, ctx))
+        self.assertTrue(P._cond(("prog", ("dt", 11, "me"), ("in", 8)), None, ctx))
+        self.assertEqual(P._cond(("prog", ("dt", 19, 11), ("in", 8)), None, ctx), "never")
+        self.assertEqual(P._cond(("prog", ("n", 11), ("mod", 2)), None, ctx), 1)
+
+    def test_invents_gap(self):
+        """Изобретение: правило «B не позже 8 шагов после A» не задано ни одной готовой
+        частью — агент собирает его из кирпичей сам."""
+        import random
+        from asi.agents.causal import Passability
+        rng = random.Random(3)
+        A, B, ME = 11, 17, 20
+        pt = Passability(periods=16, events=True, compose=True, grammar=True, invent=True)
+        last, t = {ME: 0}, 1
+        for _ in range(500):
+            for x in rng.sample([A, B], rng.randint(0, 2)):
+                t += rng.randint(1, 10)
+                last[x] = t
+            t += 1
+            moved = 0 < last.get(B, -10**9) - last.get(A, -10**9) <= 8
+            pt.learn(frozenset(), moved, {"t": t, "last": dict(last), "tries": 0, "me": ME,
+                                          "rare": frozenset((A, B, ME)), "counts": {}})
+            if moved:
+                last[ME] = t
+        gap = ("prog", ("dt", B, A), ("in", 8))
+        self.assertEqual(pt.invented[0], gap)          # лучшее изобретение — сам закон
+        self.assertEqual(pt.best(), gap)
+
 
 if __name__ == "__main__":
     unittest.main()

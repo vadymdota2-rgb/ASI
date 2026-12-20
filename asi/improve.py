@@ -46,7 +46,7 @@ DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
            "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False,
            "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False, "optimism": 0.0, "mix": 0.0, "hyper": 0.0, "think": 0,
-           "grammar": False}
+           "grammar": False, "invent": False}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
@@ -67,10 +67,11 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "optimism": (0.0, (1.0, 2.0, 4.0)),   # план верит лучшей из правдоподобных гипотез
          "mix": (0.0, (2.0, 4.0, 8.0)),        # план взвешивает правдоподобные гипотезы
          "hyper": (0.0, (0.1, 0.2, 0.3)),      # далёкое — 1/(1+k·d), а не discount^d
-         "grammar": (False, (True,))}          # правила из частей «X после Y», план помнит 2 события
+         "grammar": (False, (True,)),          # правила из частей «X после Y», план помнит 2 события
+         "invent": (False, (True,))}           # агент сам изобретает части правил из кирпичей
 # think (предел состояний плана за шаг) — ручка скорости, а не ума: её не ищут, она
 # ставится вручную после проверки «результат тот же» (шаг 4.15)
-BOOLS = {"events", "compose", "clean", "trail", "drop", "grammar"}
+BOOLS = {"events", "compose", "clean", "trail", "drop", "grammar", "invent"}
 INTS = {"stale", "horizon", "periods", "doubt"}
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
 

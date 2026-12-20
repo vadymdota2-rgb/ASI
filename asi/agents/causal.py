@@ -35,6 +35,11 @@ DECAY = 0.98       # забывание в оценке гипотез
 PLAUSIBLE = 1.0    # насколько гипотеза может отставать от лучшей, чтобы ещё считаться
 NO_DATA = 0.5      # штраф гипотезе, у которой нет опыта в нынешней ситуации
 COUNT = 3          # счёт событий: 0, 1, 2, «3 и больше»
+# изобретение частей правил: кирпичи над памятью событий и проверки над ними.
+# Готовых понятий («промежуток», «переключатель») здесь нет — только действия
+WINDOWS = (2, 4, 8, 12, None)   # проверка «значение в окне (0, k]» (None — просто > 0)
+MODS = (2, 3)                   # проверка «остаток от деления на m»
+NEVER = -10**9
 
 
 # Чувства, из которых складывается формула решения (для каждой возможной цели):
@@ -86,8 +91,11 @@ class Passability:
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
-                 grammar=False):
+                 grammar=False, invent=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
+        # изобретение: агент сам собирает новые части правил из кирпичей и оставляет те,
+        # что объясняют опыт (marks — ориентиры, которые он видел; invented — что придумал)
+        self.invent, self.marks, self.invented = invent, set(), []
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
         # t mod k» для k = 2..periods. Добавляются, только когда опыт противоречив:
         # с одним и тем же в руках то прошёл, то нет — предметами это не объяснить
@@ -142,6 +150,8 @@ class Passability:
             if kind == "order":              # X был после моего последнего прохода здесь
                 last = ctx["last"]
                 return last.get(h[1], -10**9) > last.get(ctx.get("me"), -10**9)
+            if kind == "prog":               # изобретённая часть: проверка над выражением
+                return Passability._prog(h, ctx)
             if kind == "count":              # сколько раз был X после моего прохода (до K)
                 return min(ctx.get("counts", {}).get(h[1], 0), h[2])
             if kind == "after":              # X был после Y
@@ -150,6 +160,73 @@ class Passability:
             if kind == "and":                # две части вместе
                 return (Passability._cond(h[1], inv, ctx), Passability._cond(h[2], inv, ctx))
         return h in inv
+
+    @staticmethod
+    def _prog(h, ctx):
+        """("prog", выражение, проверка). Выражения: ("dt", a, b) — время a минус время b
+        (a, b — ориентиры или "me", мой последний проход здесь); ("n", x) — сколько раз x
+        после моего прохода. Проверки: ("in", k) — значение в (0, k]; ("mod", m)."""
+        _, e, test = h
+        if e[0] == "dt":
+            last = ctx["last"]
+            a = last.get(ctx.get("me") if e[1] == "me" else e[1], NEVER)
+            b = last.get(ctx.get("me") if e[2] == "me" else e[2], NEVER)
+            if a == NEVER or b == NEVER:
+                return "never"
+            v = a - b
+        else:
+            v = ctx.get("counts", {}).get(e[1], 0)
+        if test[0] == "in":
+            return 0 < v and (test[1] is None or v <= test[1])
+        return v % test[1]
+
+    def _bricks(self):
+        """Все части, которые можно собрать из кирпичей над известными ориентирами."""
+        marks = sorted(self.marks)
+        out = []
+        for a in marks:
+            for b in marks + ["me"]:
+                if a == b:
+                    continue
+                for k in WINDOWS:
+                    if k is None and b == "me":
+                        continue                 # это «порядок» — он уже есть
+                    out.append(("prog", ("dt", a, b), ("in", k)))
+            for m in MODS:
+                out.append(("prog", ("n", a), ("mod", m)))
+        return out
+
+    def _try_part(self, item):
+        """Потери части на прошлом опыте (как у add_item), без добавления."""
+        h = self._fresh()
+        for inv, moved, ctx in self.hist:
+            cond = self._cond(item, inv, ctx)
+            p = self._p(h, cond, ctx["t"])
+            h["loss"] = self.decay * h["loss"] - np.log(p if moved else 1 - p)
+            self._add(h, cond, moved, ctx["t"])
+        return h
+
+    def _invent(self, keep=3):
+        """Перебрать части из кирпичей, оставить keep лучших — если объясняют опыт лучше,
+        чем «ни от чего»; прежние изобретения, ставшие хуже, забыть."""
+        if not self.marks or len(self.hist) < 20:
+            return
+        base = self.hyps[None]["loss"]
+        tried = []
+        for i, item in enumerate(self._bricks()):
+            h = self.hyps.get(item) or self._try_part(item)
+            if h["loss"] < base - 1.0:           # объясняет хотя бы на нат лучше «ни от чего»
+                tried.append((h["loss"], i, item, h))
+        tried.sort()
+        best = [item for _, _, item, _ in tried[:keep]]
+        for item in self.invented:
+            if item not in best and item in self.hyps:
+                del self.hyps[item]
+        for _, _, item, h in tried[:keep]:
+            if item not in self.hyps:
+                self.hyps[item] = h
+        self.invented = best
+        self._short = None
 
     def _ctx(self, when=None, ctx=None):
         if ctx is not None:
@@ -264,6 +341,7 @@ class Passability:
             if self.compose and self.grammar:
                 marks = [x for x in ctx["last"] if x not in (0, ctx.get("me")) and x not in self.hyps
                          and x in ctx.get("rare", (x,))]
+                self.marks.update(marks)
                 for x in marks:
                     if "counts" in ctx and ("count", x, COUNT) not in self.hyps:
                         self.add_item(("count", x, COUNT))
@@ -274,6 +352,8 @@ class Passability:
         if self.timed and self.compose:
             self.learns += 1
             if self.learns % 25 == 0:
+                if self.invent and self.grammar and self.learns % 50 == 0:
+                    self._invent()
                 self._recompose()
 
     def go_timed(self):
@@ -330,7 +410,7 @@ class Passability:
         # прошлое, и ценность плана начинает дёргаться от шага к шагу
         items = [n for _, _, n in atoms if not isinstance(n, tuple)][:2]
         events = [n for _, _, n in atoms if isinstance(n, tuple)
-                  and n[0] in ("since", "order", "after", "count")][:top]
+                  and n[0] in ("since", "order", "after", "count", "prog")][:top]
         pairs = [(a, b) for a in items for b in events]
         if self.grammar:                     # и два события вместе
             pairs += [(a, b) for i, a in enumerate(events) for b in events[i + 1:]]
@@ -378,7 +458,8 @@ class Passability:
             self._short = {}
         if simple not in self._short:
             items = [(n, h) for n, h in self.hyps.items()
-                     if not (simple and isinstance(n, tuple) and n[0] in ("order", "after", "count", "and"))]
+                     if not (simple and isinstance(n, tuple)
+                             and n[0] in ("order", "after", "count", "prog", "and"))]
             lim = min(h["loss"] for _, h in items) + self.no_data + self.plausible + 1e-9
             self._short[simple] = [(n, h) for n, h in items if h["loss"] <= lim]
         return self._short[simple]
@@ -419,12 +500,19 @@ class Passability:
             return f"«{names[n[1]]}» был после «{names[n[2]]}»"
         if n[0] == "count":
             return f"сколько раз «{names[n[1]]}» после моего прохода"
+        if n[0] == "prog":
+            e, test = n[1], n[2]
+            if e[0] == "dt":
+                b = "моего прохода" if e[2] == "me" else f"«{names[e[2]]}»"
+                w = "" if test[1] is None else f" не больше чем на {test[1]} шаг."
+                return f"«{names[e[1]]}» позже {b}{w} (придумал сам)"
+            return f"число «{names[e[1]]}» после прохода mod {test[1]} (придумал сам)"
         return f"({Passability.name_text(n[1], names)}) И ({Passability.name_text(n[2], names)})"
 
     def describe(self, names):
         """Какая гипотеза победила — человеческим языком."""
         name, h = min(self.hyps.items(), key=lambda kv: kv[1]["loss"])
-        if isinstance(name, tuple) and name[0] in ("and", "order", "after", "count"):
+        if isinstance(name, tuple) and name[0] in ("and", "order", "after", "count", "prog"):
             ok = [c for c, v in h["counts"].items() if v[1] and v[0] > v[1] / 2]
             return f"зависит от: {self.name_text(name, names)}; проходимо при {ok}"
         if name is None:
@@ -456,7 +544,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 constitution=True):
+                 invent=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -467,7 +555,7 @@ class CausalAgent:
             def __missing__(self, t):
                 m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                 surprise=surprise, periods=periods, events=events,
-                                compose=compose, clean=clean, grammar=grammar,
+                                compose=compose, clean=clean, grammar=grammar, invent=invent,
                                 context=lambda: agent._context(t))
                 m.track_info = agent._need_info or events
                 self[t] = m
@@ -643,6 +731,8 @@ class CausalAgent:
                 return {h[1], h[2]}
             if h[0] == "count":
                 return {h[1]}
+            if h[0] == "prog":
+                return {x for x in h[1][1:] if x != "me"}
             if h[0] == "and":
                 return events_in(h[1]) | events_in(h[2])
             return set()
