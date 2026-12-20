@@ -178,9 +178,10 @@ def summarize(worlds):
             "worlds": worlds}
 
 
-def render(out, history=None):
-    lines = [f"Экзамен на {out['n']} новых мирах (правило двери собрано генератором, "
-             f"мир не видел никто): понимание {100 * out['understanding']:.0f}%, "
+def render(out, history=None, fixed=False):
+    what = (f"постоянном наборе из {out['n']} миров-загадок (для сравнения деплоев)" if fixed else
+            f"{out['n']} новых мирах (правило двери собрано генератором, мир не видел никто)")
+    lines = [f"Экзамен на {what}: понимание {100 * out['understanding']:.0f}%, "
              f"решено {out['solved']}/{out['n']}, вред {out['harm']}"]
     if history:
         prev = [h["understanding"] for h in history[-6:]]
@@ -211,7 +212,7 @@ def main():
     t0 = time.time()
     out = exam(cfg, list(range(seed, seed + a.worlds)), a.steps)
     history = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
-    text = render(out, history)
+    text = render(out, None if a.seed is not None else history, fixed=a.seed is not None)
     print(text)
     print(f"\n{time.time() - t0:.0f} с")
     RESULTS.mkdir(exist_ok=True)

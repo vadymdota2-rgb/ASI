@@ -165,7 +165,7 @@ class GridEnv:
                 c == RIDDLE and not all(self._holds(q) for q in self.riddle)):
             pass
         else:
-            self.prev_pos, self.pos = self.pos, t
+            self.pos = t
             if c in self.needs and self.consume:
                 self.inv.discard(self.needs[c])
             if c == BUTTON:
@@ -362,7 +362,7 @@ def gates(seed, periods=(8, 10, 12), share=3):
     return e
 
 
-def _split(e, door, other_side_food=True):
+def _split(e, door):
     """Стена посередине с одной особой дверью; еда растёт там, где агента нет."""
     mid = e.n // 2
     for i in range(1, e.n - 1):

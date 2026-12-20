@@ -209,7 +209,7 @@ class Passability:
         now = ctx["t"]
         if self.track_info:
             exp_bits = self.info_gain(inv, ctx=ctx) if planned is None else planned
-            w0, names0 = self._weights(), list(self.hyps)
+            w0 = self._weights()
             # сколько узнал на самом деле: точный байесовский сдвиг веры от этого исхода
             lik = np.array([self._p(h, self._cond(n, inv, ctx)) for n, h in self.hyps.items()])
             lik = lik if moved else 1 - lik
@@ -438,7 +438,6 @@ class Passability:
 
 class CausalAgent:
     name = "агент v2"
-    plan_taken = True   # в плане помнить, откуда уже взял предмет
 
     def __init__(self, seed=0, explore=0.35, experiment=0.6, discount=0.95, stale=150,
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
@@ -652,7 +651,7 @@ class CausalAgent:
                 if left is not None:
                     came = left[c] if c in left else view.get(c, mp.get(c))
                 else:
-                    came = 0 if (self.plan_taken and c in taken) else view.get(c, mp.get(c))
+                    came = 0 if c in taken else view.get(c, mp.get(c))
             for a, (dx, dy) in enumerate(DIRS[:4]):
                 p = (c[0] + dx, c[1] + dy)
                 fa = a if fs is None else fs
@@ -661,7 +660,7 @@ class CausalAgent:
                 if left is not None:
                     t = left[p] if p in left else view.get(p, mp.get(p))
                 else:
-                    t = 0 if (self.plan_taken and p in taken) else view.get(p, mp.get(p))
+                    t = 0 if p in taken else view.get(p, mp.get(p))
                 if t is None:
                     cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1, 0.0, p[0], p[1]))
                     continue
@@ -818,7 +817,7 @@ class CausalAgent:
             self.items.add(i)
             for pt in self.pass_.values():
                 pt.add_item(i)
-        if t not in self.pass_ or len(self.pass_[t].hyps) < len(self.items) + 1:
+        if len(self.pass_[t].hyps) < len(self.items) + 1:   # новый тип: гипотезы о предметах
             for i in self.items:
                 self.pass_[t].add_item(i)
 

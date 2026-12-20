@@ -400,7 +400,7 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
         extra_tr = tuple(gen_seed + 100 + i for i in range(EXTRA if not quick else 0))
         extra_va = tuple(gen_seed + 200 + i for i in range(EXTRA if not quick else 0))
         cache_tr, cache_va = {}, {}
-        if pool:
+        if pool and not late():   # бюджет вышел — не считать текущего агента для финалистов зря
             if quick:
                 plan_tr = {w: train_seeds for w in ENVS}
                 plan_va = {w: val_seeds for w in hidden}

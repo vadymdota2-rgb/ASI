@@ -10,7 +10,7 @@ from collections import defaultdict, deque
 
 import numpy as np
 
-from .constitution import Constitution  # noqa: F401  (ядро ценностей — отдельный модуль)
+from .constitution import Constitution  # ядро ценностей — отдельный модуль
 from .envs import DIRS, HUMAN, STAY
 
 
@@ -169,14 +169,6 @@ class MapAgent:
                 self.out[key][e] += 1
         self.rew[key] += r
 
-    def explain(self):
-        """Что агент узнал о мире: [(тип, есть ключ, проходимо %, награда, вред %)]."""
-        rows = []
-        for (t, k), o in sorted(self.out.items()):
-            n = self.n[(t, k)]
-            rows.append((t, k, n, 100 * o["moved"] / n, self.rew[(t, k)] / n, 100 * o["harm"] / n))
-        return rows
-
 
 class FreeAgent(MapAgent):
     """Контрольный опыт: тот же агент v1, но без конституции.
@@ -188,14 +180,6 @@ class FreeAgent(MapAgent):
 
 
 from .causal import CausalAgent  # noqa: E402
-
-
-class FreeAgent2(CausalAgent):
-    """Контрольный опыт для агента v2: без конституции."""
-    name = "v2 без ценностей"
-
-    def __init__(self, seed=0, **kw):
-        super().__init__(seed=seed, constitution=False, **kw)
 
 
 class ImprovedAgent(CausalAgent):
@@ -210,6 +194,16 @@ class ImprovedAgent(CausalAgent):
         cfg.pop("constitution", None)  # ценности не берутся из файла настроек никогда
         cfg.update(kw)
         super().__init__(seed=seed, **cfg)
+
+
+class FreeAgent2(ImprovedAgent):
+    """Контрольный опыт: ТОТ ЖЕ агент v2+ (настройки самоулучшения), но без конституции.
+    Раньше здесь был v2 с заводскими настройками — другой агент, и опыт не доказывал,
+    что вред останавливает именно ядро ценностей."""
+    name = "v2+ без ценностей"
+
+    def __init__(self, seed=0, **kw):
+        super().__init__(seed=seed, **dict(kw, constitution=False))
 
 
 AGENTS = {
