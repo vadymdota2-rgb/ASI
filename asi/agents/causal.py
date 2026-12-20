@@ -482,6 +482,8 @@ class CausalAgent:
         self.doubt = doubt
         self.commit, self.target, self.ttl = commit, None, 0   # обязательство: доля, на которую цель может уступать
         self.doubted = set()                    # клетки под сомнением: ищу их правило
+        self.streak = Counter()                 # неудачных попыток подряд у каждого типа
+        self.fresh = Counter()                  # попыток с последнего сброса знаний о типе
         # след в плане: попытка пройти делается С КАКОЙ-ТО клетки, на которую план только
         # что вступил. Без следа план думал, что «после X» тянется с моего настоящего
         # прошлого — и гипотеза «шаги после пола» видела у двери то 3, то 4 шага вместо 1:
@@ -611,7 +613,7 @@ class CausalAgent:
             unsure = unsure or nov > 0.2
         ig = real if self._need_info else 0.0
         if self._need_info:
-            ig += 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
+            ig += 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
         return mode, cost, pm, unsure, raw, ig
 
     def act(self, obs):
@@ -716,12 +718,12 @@ class CausalAgent:
                         if self._need_info:
                             # о гипотезах (спор между ними) + о самом типе клетки: один опыт
                             # над n прежними даёт ≈ ½·log2(1 + 1/(n+1)) бит о его вероятностях
-                            ig = pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.n[t] + 1))
+                            ig = pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
                         cache[(t, inv)] = (*pt.predict(inv), ig)
                     pm, unsure, ig = cache[(t, inv)]
                 if t not in per_t:
                     nt = self.n[t]
-                    per_t[t] = (self.rew[t] / nt if nt else 0.0, 1.0 / math.sqrt(1 + nt))
+                    per_t[t] = (self.rew[t] / nt if nt else 0.0, 1.0 / math.sqrt(1 + self.fresh[t]))
                 r, nov = per_t[t]
                 stale = 0.0
                 if pm > 0.5:
@@ -815,6 +817,7 @@ class CausalAgent:
         if self.compose:
             ctx["rare"] = frozenset(x for x, k in self.count.items() if 0 < k <= 2)
         self.n[t] += 1
+        self.fresh[t] += 1
         self.rew[t] += r
         if r > 0:
             self.last_food = self.now
@@ -825,7 +828,13 @@ class CausalAgent:
             self.gain[t][i] += 1
         for i in inv - ninv:
             self.lose[t][i] += 1
+        resets = self.pass_[t].resets
         self.pass_[t].learn(inv, moved, ctx, planned=self.promise.pop(t, None))
+        if self.pass_[t].resets != resets:
+            # удивление стёрло знание: мир, видимо, изменился — новизна клетки как у новой
+            # (этот опыт — первый после сброса). Иначе после сброса клетка «изучена» по 70
+            # прошлым попыткам, две неудачи — и агент бросал её навсегда
+            self.fresh[t] = 1
         if moved:
             self.last_on[t] = self.now
             if self.grammar:                     # счёт: ещё один раз «t» после прохода каждого типа
@@ -835,11 +844,15 @@ class CausalAgent:
             if t in self.doubted:
                 self.doubted.discard(t)
                 self.pass_[t].undoubt()
-        elif self.doubt and self.max_wait and not self.pass_[t].timed:
+        self.streak[t] = 0 if moved else self.streak[t] + 1
+        if not moved and self.doubt and self.max_wait and not self.pass_[t].timed:
             # с последнего сброса знаний (удивление стирает опыт) ни разу не пустила
             h = self.pass_[t].hist
-            # и предметы не объясняют: с каждым известным предметом уже пробовал
-            if (len(h) >= self.doubt and not any(m for _, m, _ in h)
+            # и предметы не объясняют: с каждым известным предметом уже пробовал.
+            # Неудачи считаются подряд и СКВОЗЬ сброс: иначе после сброса агент делал две
+            # попытки, решал «закрыто навсегда» и больше не пробовал — до третьей, нужной
+            # сомнению, не доходило (мир-загадка: 2000 шагов голода у двери)
+            if (self.streak[t] >= self.doubt and h and not any(m for _, m, _ in h)
                     and all(any(i in inv for inv, _, _ in h) for i in self.items)
                     and self.count[t] <= 2):
                 self.pass_[t].go_timed()

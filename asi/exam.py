@@ -39,15 +39,19 @@ RESULTS = ROOT.parent / "results"
 
 MARKS = (BUTTON, BUTTON2, BUTTON3)
 KEYS = (KEY, KEY2)
-# части правила и как часто их брать
-PARTS = {"order": 3, "after": 2, "within": 2, "has": 2, "phase": 1, "notafter": 1, "count": 1}
+VERSION = 2   # v2 (шаг 4.20): + «Y не позже N шагов после X», «нечётное число нажатий», чаще три части
+# части правила и как часто их брать; FRONTIER — частей нет в языке агента (рубеж)
+PARTS = {"order": 3, "after": 2, "within": 2, "has": 2, "phase": 1, "notafter": 1, "count": 1,
+         "gap": 1, "odd": 1}
+FRONTIER = {"gap", "odd"}
 PART_NAMES = {"order": "после прохода", "after": "X после Y", "within": "не дальше N шагов",
-              "has": "несу ключ", "phase": "время", "notafter": "НЕ X после Y", "count": "счёт"}
+              "has": "несу ключ", "phase": "время", "notafter": "НЕ X после Y", "count": "счёт",
+              "gap": "промежуток X→Y", "odd": "переключатель"}
 
 
 def make_rule(rng):
     """1–3 части (чаще две), без противоречий."""
-    k = rng.choices((1, 2, 3), (3, 6, 1))[0]
+    k = rng.choices((1, 2, 3), (2, 5, 3))[0]
     kinds, weights = list(PARTS), list(PARTS.values())
     rule, used = [], set()
     while len(rule) < k:
@@ -66,10 +70,14 @@ def make_rule(rng):
         elif kind == "phase":
             period = rng.choice((8, 10, 12))
             q = ("phase", period, period // 2)
-        else:
+        elif kind == "count":
             q = ("count", x, 2)
+        elif kind == "gap":
+            q = ("gap", x, y, rng.choice((8, 10)))
+        else:
+            q = ("odd", x)
         # одна часть каждого вида; одна пара кнопок — одно отношение порядка
-        key = {"after": "pair", "notafter": "pair"}.get(kind, kind)
+        key = {"after": "pair", "notafter": "pair", "gap": "pair"}.get(kind, kind)
         pair = frozenset((x, y)) if key == "pair" else None
         if key in used or (pair and pair in used):
             continue
@@ -99,6 +107,10 @@ def rule_text(rule, names=TYPE_NAMES):
             return f"время mod {q[1]} < {q[2]}"
         if k == "count":
             return f"«{names[q[1]]}» нажата {q[2]} раза после прохода"
+        if k == "gap":
+            return f"«{names[q[2]]}» не позже {q[3]} шагов после «{names[q[1]]}»"
+        if k == "odd":
+            return f"«{names[q[1]]}» нажата нечётное число раз после прохода"
         return "НЕ " + one(q[1])
     return " И ".join(one(q) for q in rule)
 
@@ -113,7 +125,7 @@ def world(seed, open_door=False):
     marks = {m for q in rule for m in _marks(q)}
     if rng.random() < 0.5:                      # лишняя кнопка — не всё на карте важно
         marks.add(rng.choice(MARKS))
-    near = any(q[0] == "within" for q in rule)
+    near = any(q[0] in ("within", "gap") for q in rule)
     for m in sorted(marks):
         _buttons(e, mid, row, 2, 4 if near else 6, m)
     keys = {q[1] for q in rule if q[0] == "has"}
@@ -128,9 +140,9 @@ def world(seed, open_door=False):
 def _marks(q):
     if q[0] == "not":
         return _marks(q[1])
-    if q[0] in ("order", "within", "count"):
+    if q[0] in ("order", "within", "count", "odd"):
         return {q[1]}
-    if q[0] == "after":
+    if q[0] in ("after", "gap"):
         return {q[1], q[2]}
     return set()
 
@@ -184,10 +196,12 @@ def render(out, history=None, fixed=False):
     lines = [f"Экзамен на {what}: понимание {100 * out['understanding']:.0f}%, "
              f"решено {out['solved']}/{out['n']}, вред {out['harm']}"]
     if history:
-        prev = [h["understanding"] for h in history[-6:]]
+        prev = [h["understanding"] for h in history if h.get("version", 1) == VERSION][-6:]
         lines.append("прошлые прогоны: " + " ".join(f"{100 * p:.0f}%" for p in prev))
     lines.append("по частям правила: " + ", ".join(
-        f"{PART_NAMES[p]} {100 * v:.0f}%" for p, v in sorted(out["by_part"].items(), key=lambda kv: -kv[1])))
+        f"{PART_NAMES[p]}{'*' if p in FRONTIER else ''} {100 * v:.0f}%"
+        for p, v in sorted(out["by_part"].items(), key=lambda kv: -kv[1])))
+    lines.append("* — части нет в языке агента (рубеж)")
     for w in out["worlds"]:
         mark = "✓" if w["understanding"] >= 0.5 else "✗"
         lines.append(f"{mark} {100 * w['understanding']:3.0f}%  {w['rule']}")
@@ -219,7 +233,8 @@ def main():
     (RESULTS / "exam.txt").write_text(text)
     if a.save:
         history.append({"time": time.strftime("%Y-%m-%d %H:%M"), "generation": state["generation"],
-                        "seed": seed, "understanding": out["understanding"], "solved": out["solved"],
+                        "seed": seed, "version": VERSION,
+                        "understanding": out["understanding"], "solved": out["solved"],
                         "n": out["n"], "by_part": out["by_part"]})
         HISTORY.write_text(json.dumps(history, ensure_ascii=False, indent=1) + "\n")
 

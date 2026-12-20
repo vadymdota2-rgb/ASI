@@ -123,6 +123,10 @@ class GridEnv:
             return self.t % q[1] < q[2]
         if kind == "count":                      # X нажат не меньше k раз после прохода
             return self.presses[q[1]] >= q[2]
+        if kind == "gap":                        # Y не позже N шагов после X
+            return 0 < last.get(q[2], never) - last.get(q[1], never) <= q[3]
+        if kind == "odd":                        # переключатель: X нажат нечётное число раз
+            return self.presses[q[1]] % 2 == 1
         if kind == "not":
             return not self._holds(q[1])
         raise ValueError(q)

@@ -429,6 +429,24 @@ class TestAgents(unittest.TestCase):
         self.assertEqual(a.since[0][11], 1)
         self.assertEqual(a._context(5)["counts"], a.since[5])
 
+    def test_curiosity_renewed_after_reset(self):
+        """Удивление стёрло знание о клетке — любопытство к ней как к новой (новизна по
+        попыткам с последнего сброса), а неудачи подряд считаются и сквозь сброс."""
+        a = CausalAgent(surprise=0.1)
+        view = {(1, 1): 0, (1, 2): 5}
+
+        def step(moved):
+            obs = {"pos": (1, 1), "view": view, "inventory": frozenset(), "energy": 40}
+            a.learn(obs, 3, 0.0, dict(obs, pos=(1, 2) if moved else (1, 1)), {"harm": False})
+        for _ in range(30):
+            step(True)
+        self.assertEqual(a.fresh[5], 30)
+        step(False)                       # уверенно ждал «пустит» — не пустила: сброс
+        self.assertEqual(a.pass_[5].resets, 1)
+        self.assertEqual((a.n[5], a.fresh[5], a.streak[5]), (31, 1, 1))
+        step(False)
+        self.assertEqual((a.fresh[5], a.streak[5]), (2, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

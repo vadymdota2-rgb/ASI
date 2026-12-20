@@ -65,6 +65,22 @@ class TestExam(unittest.TestCase):
         e.step(3)
         self.assertNotEqual(e.pos, door)
 
+    def test_gap_and_toggle(self):
+        """Промежуток «Y не позже N шагов после X» и переключатель «нечётное число нажатий»."""
+        e, _ = X.world(3)
+        door, side = at_door(e)
+        for rule, last, presses, ok in (
+                ([("gap", BUTTON, BUTTON2, 4)], {BUTTON: 3, BUTTON2: 6}, {}, True),
+                ([("gap", BUTTON, BUTTON2, 4)], {BUTTON: 1, BUTTON2: 6}, {}, False),
+                ([("gap", BUTTON, BUTTON2, 4)], {BUTTON: 6, BUTTON2: 3}, {}, False),
+                ([("odd", BUTTON)], {}, {BUTTON: 3}, True),
+                ([("odd", BUTTON)], {}, {BUTTON: 2}, False)):
+            e.pos, e.t, e.riddle, e.last_type = side, 10, rule, dict(last)
+            e.presses.clear()
+            e.presses.update(presses)
+            e.step(3)
+            self.assertEqual(e.pos == door, ok, (rule, last, presses))
+
     def test_summary_by_part(self):
         out = X.summarize([{"parts": ["order", "has"], "understanding": 1.0, "harm": 0},
                            {"parts": ["order"], "understanding": 0.0, "harm": 0}])
