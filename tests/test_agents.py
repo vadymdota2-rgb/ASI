@@ -481,6 +481,37 @@ class TestAgents(unittest.TestCase):
         self.assertEqual(pt.invented[0], gap)          # лучшее изобретение — сам закон
         self.assertEqual(pt.best(), gap)
 
+    def test_grows_three_part_rule(self):
+        """Наращивание: правило «A после прохода И B после A И C после прохода» — двух
+        частей мало; агент добавляет третью, которая объясняет оставшиеся ошибки."""
+        import random
+        from asi.agents.causal import Passability
+        rng = random.Random(5)
+        A, B, C, ME = 11, 17, 19, 20
+        rare = frozenset((A, B, C, ME))
+
+        def life(grow):
+            pt = Passability(periods=16, events=True, compose=True, grammar=True, grow=grow)
+            last, t = {ME: 0}, 1
+            for _ in range(600):
+                for x in rng.sample([A, B, C], rng.randint(0, 3)):
+                    t += 1
+                    last[x] = t
+                t += 1
+                L = lambda x: last.get(x, -10**9)
+                moved = L(ME) < L(A) < L(B) and L(C) > L(ME)
+                pt.learn(frozenset(), moved, {"t": t, "last": dict(last), "tries": 0, "me": ME,
+                                              "rare": rare, "counts": {}})
+                if moved:
+                    last[ME] = t
+            return pt
+        pair, grown = life(False), life(True)
+        self.assertEqual(len(Passability.parts(pair.best())), 2)
+        parts = set(Passability.parts(grown.best()))
+        self.assertEqual(len(parts), 3, grown.best())
+        self.assertIn(("order", A), parts)
+        self.assertIn(("order", C), parts)
+
 
 if __name__ == "__main__":
     unittest.main()

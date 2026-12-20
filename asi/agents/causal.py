@@ -91,11 +91,13 @@ class Passability:
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
-                 grammar=False, invent=False):
+                 grammar=False, invent=False, grow=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # изобретение: агент сам собирает новые части правил из кирпичей и оставляет те,
         # что объясняют опыт (marks — ориентиры, которые он видел; invented — что придумал)
         self.invent, self.marks, self.invented = invent, set(), []
+        # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
+        self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
         # t mod k» для k = 2..periods. Добавляются, только когда опыт противоречив:
         # с одним и тем же в руках то прошёл, то нет — предметами это не объяснить
@@ -228,6 +230,42 @@ class Passability:
         self.invented = best
         self._short = None
 
+    @staticmethod
+    def parts(n):
+        """Простые части склейки «И» (вложенные «И» раскрываются)."""
+        if isinstance(n, tuple) and n[0] == "and":
+            return Passability.parts(n[1]) + Passability.parts(n[2])
+        return [n]
+
+    def _grow(self, top=8, keep=2, most=4):
+        """Правило из трёх и больше частей: к лучшей склейке «И» добавить ещё одну часть
+        из лучших простых (с изобретёнными и фазой цикла). Тройка остаётся, только если
+        объясняет опыт хотя бы на нат лучше пары (бритва Оккама: лишняя часть дробит опыт
+        на клетки, и без настоящей пользы потери от этого растут)."""
+        best = self.best()
+        if not (isinstance(best, tuple) and best[0] == "and") or len(self.hist) < 30:
+            return
+        have = self.parts(best)
+        if len(have) >= most:
+            return
+        atoms = sorted((h["loss"], i, n) for i, (n, h) in enumerate(self.hyps.items())
+                       if n is not None and n not in have
+                       and not (isinstance(n, tuple) and n[0] in ("and", "try")))
+        pool = [n for _, _, n in atoms if not (isinstance(n, tuple) and n[0] == "t")][:top]
+        pool += [n for _, _, n in atoms if isinstance(n, tuple) and n[0] == "t"][:1]
+        lim = self.hyps[best]["loss"] - 1.0
+        found = []
+        for i, c in enumerate(pool):
+            item = ("and", best, c)
+            if item in self.hyps:
+                continue
+            h = self._try_part(item)
+            if h["loss"] < lim:
+                found.append((h["loss"], i, item, h))
+        for _, _, item, h in sorted(found)[:keep]:
+            self.hyps[item] = h
+        self._short = None
+
     def _ctx(self, when=None, ctx=None):
         if ctx is not None:
             return ctx
@@ -355,6 +393,8 @@ class Passability:
                 if self.invent and self.grammar and self.learns % 50 == 0:
                     self._invent()
                 self._recompose()
+                if self.grow and self.grammar and self.learns % 50 == 0:
+                    self._grow()
 
     def go_timed(self):
         """Предметов мало, чтобы объяснить эту клетку: ищем правило во времени и событиях."""
@@ -544,7 +584,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, constitution=True):
+                 invent=False, grow=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -556,6 +596,7 @@ class CausalAgent:
                 m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                 surprise=surprise, periods=periods, events=events,
                                 compose=compose, clean=clean, grammar=grammar, invent=invent,
+                                grow=grow,
                                 context=lambda: agent._context(t))
                 m.track_info = agent._need_info or events
                 self[t] = m
@@ -605,6 +646,9 @@ class CausalAgent:
         # событие, а два (по порядку): «нажал A, потом B» — иначе такое правило нельзя
         # даже проверить
         self.grammar = grammar
+        # правило из трёх частей может требовать трёх событий: план помнит столько, сколько
+        # событий у правил дверей (2–3); иначе «A, потом B, потом C» не спланировать
+        self.grow, self.slots = grow, 2
         self.since = defaultdict(Counter)        # тип -> сколько раз каждый тип после моего прохода
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
@@ -752,6 +796,9 @@ class CausalAgent:
                     if evh:
                         suspect[t_] = events_in(min(evh)[2])
                         trig |= suspect[t_]
+        if self.grow:
+            need = max((len(events_in(pt.best())) for pt in self.pass_.values() if pt.timed), default=0)
+            self.slots = 3 if need >= 3 else 2
         start = (pos, inv0, frozenset(), None)
         dist, first = {start: 0}, {start: None}
         q = deque([start])
@@ -833,7 +880,7 @@ class CausalAgent:
                                 old.append((x, self.max_wait + 1, k))
                         if t in trig:
                             old.insert(0, (t, 0, min(COUNT, again + 1)))
-                        nev = tuple(old[:2]) or None
+                        nev = tuple(old[:self.slots]) or None
                     elif t in trig:
                         nev = (t, 0)
                     elif ev is not None and ev[1] + d - ds <= self.max_wait:
