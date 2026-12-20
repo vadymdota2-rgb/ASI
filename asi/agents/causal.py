@@ -578,7 +578,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, constitution=True):
+                 invent=False, grow=False, probe=0.0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -625,6 +625,11 @@ class CausalAgent:
         # смесь: дверь в плане открыта с вероятностью — средним правдоподобных гипотез
         # (веса — насколько хорошо объясняли опыт); план следит за их событиями
         self.mix = mix
+        # опыты: дверь почти не пускает — план следит за событиями ВСЕХ гипотез, что
+        # отстают от лучшей не больше чем на probe нат, а не одной лучшей. Иначе путь
+        # к двери один и тот же (как стоят кнопки на карте), и сочетание «сначала эта
+        # кнопка, потом та» не пробуется ни разу: правило не из чего вывести
+        self.probe, self.probing = probe, set()
         # далёкое не обнуляется: через d шагов — max(discount^d, 1/(1 + k·d)). Вблизи
         # экспонента больше — ближнее поведение то же; вдали — гипербола (через 45 шагов
         # 0.909^45 ≈ 1%, а 1/(1+0.2·45) = 10%). Шлюз: кнопка в 17–40 шагах — поход
@@ -790,8 +795,17 @@ class CausalAgent:
                     if evh:
                         suspect[t_] = events_in(min(evh)[2])
                         trig |= suspect[t_]
+        if self.probe:
+            self.probing = set()
+            for t_, pt in self.pass_.items():
+                if pt.timed and len(pt.hist) >= 3 and sum(m for _, m, _ in pt.hist) < 0.25 * len(pt.hist):
+                    self.probing.add(t_)
+                    for n, _ in pt.rivals(self.probe):
+                        trig |= events_in(n)
         if self.grow:
             need = max((len(events_in(pt.best())) for pt in self.pass_.values() if pt.timed), default=0)
+            if self.probing:
+                need = max(need, min(3, len(trig)))
             self.slots = 3 if need >= 3 else 2
         start = (pos, inv0, frozenset(), None)
         dist, first = {start: 0}, {start: None}

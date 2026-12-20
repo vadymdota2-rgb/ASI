@@ -512,6 +512,25 @@ class TestAgents(unittest.TestCase):
         self.assertIn(("order", A), parts)
         self.assertIn(("order", C), parts)
 
+    def test_probe_tries_other_order(self):
+        """Опыты: дверь «НЕ кнопка после третьей кнопки И синий ключ». Кнопки на карте
+        стоят так, что обычный путь всегда нажимает их в «неправильном» порядке. Без опытов
+        план следит только за событиями лучшей гипотезы и ни разу не пробует другой
+        порядок — ни одного прохода. С опытами пробует и находит."""
+        import json
+        from pathlib import Path
+        from asi import exam
+        from asi.agents.envs import RIDDLE
+        cfg = json.loads((Path(__file__).resolve().parent.parent / "asi/agents/improved.json").read_text())["config"]
+
+        def passes(probe):
+            a = CausalAgent(seed=1001, **dict(cfg, probe=probe))
+            env = exam.world(1001)[0]
+            live(a, env, 1200)
+            return sum(m for _, m, _ in a.pass_[RIDDLE].hist)
+        self.assertEqual(passes(0.0), 0)
+        self.assertGreaterEqual(passes(4.0), 10)
+
 
 if __name__ == "__main__":
     unittest.main()
