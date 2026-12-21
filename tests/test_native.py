@@ -78,6 +78,14 @@ class TestNative(unittest.TestCase):
                         N.plan = keep
 
 
+    def test_odd_keys_fall_back(self):
+        """Ключ-не-число в словаре событий: ядро не гадает, а отдаёт None (считает Python)."""
+        fast = plan.compile([(("since", 11, 16), 0.0, {}), (None, 0.0, {})], 0.5, 1.0)
+        self.assertIsNotNone(fast)
+        self.assertIsNotNone(plan.predict(fast, frozenset(), 5, 0, {11: 2}, None, 7, 0, False))
+        self.assertIsNone(plan.predict(fast, frozenset(), 5, 0, {"x": 2, 11: 2}, None, 7, 0, False))
+        self.assertIsNone(plan.scan(fast, frozenset(), 5, 0, {11: 2}, {11: "a"}, 7, 4, False))
+
     def test_bad_name_no_leak(self):
         """Имя, которое ядро не умеет разобрать: None, и взятые ссылки отданы (ревизия 4.25)."""
         import sys

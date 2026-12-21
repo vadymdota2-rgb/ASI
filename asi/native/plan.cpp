@@ -35,6 +35,8 @@ struct Node {
     long long k = 0;                       // период, предел, модуль, окно
     bool in_test = false, k_none = false;  // проверка («в окне» или «остаток»)
     int left = -1, right = -1, width = 1;  // для «И»
+    long long xk = 0, yk = 0;              // x, y как числа (ключи last/counts — числа)
+    bool xint = false, yint = false;       // нечисловой ключ в числовом словаре не найдётся
 };
 
 struct Hyp {
@@ -152,6 +154,8 @@ int build(Model &m, PyObject *h) {
     } else {
         return bad();
     }
+    n.xint = n.x && PyLong_Check(n.x) && get_ll(n.x, &n.xk);
+    n.yint = n.y && PyLong_Check(n.y) && get_ll(n.y, &n.yk);
     m.nodes.push_back(n);
     return (int)m.nodes.size() - 1;
 }
@@ -176,24 +180,22 @@ bool key_code(const Model &m, int ni, PyObject *key, uint64_t *out) {
     return atom_code(v, out);
 }
 
+// словарь {тип: число} как короткий список: один раз на вызов, а не поиск в словаре
+// Python для каждой гипотезы на каждом шаге ожидания (так уходило ~15% времени)
+typedef std::vector<std::pair<long long, long long>> KV;
+
 struct Ctx {
-    long long t, tries;
-    PyObject *inv, *last, *counts, *me;
+    long long t, tries, me;
+    PyObject *inv;
+    const KV *last, *counts;               // counts == nullptr — счёта нет (None)
 };
 
-// last.get(x, NEVER)
-bool lookup(PyObject *d, PyObject *x, long long dflt, long long *v) {
-    if (d == nullptr || d == Py_None) {
-        *v = dflt;
-        return true;
-    }
-    PyObject *o = PyDict_GetItemWithError(d, x);
-    if (o == nullptr) {
-        if (PyErr_Occurred()) return false;
-        *v = dflt;
-        return true;
-    }
-    return get_ll(o, v);
+// d.get(x, dflt); has — ключ x числовой (иначе его в словаре нет)
+inline long long lookup(const KV *d, bool has, long long x, long long dflt) {
+    if (d && has)
+        for (auto &kv : *d)
+            if (kv.first == x) return kv.second;
+    return dflt;
 }
 
 long long pymod(long long a, long long b) {
@@ -216,22 +218,24 @@ bool eval(const Model &m, int ni, const Ctx &c, uint64_t *out) {
     case PHASE:
         return atom_code(pymod(c.t, n.k), out);
     case SINCE:
-        if (!lookup(c.last, n.x, NEVER, &a)) return false;
+        a = lookup(c.last, n.xint, n.xk, NEVER);
         return atom_code(std::min(c.t - a, n.k), out);
     case TRY:
         return atom_code(pymod(c.tries, n.k), out);
     case ORDER:
-        if (!lookup(c.last, n.x, NEVER, &a) || !lookup(c.last, c.me, NEVER, &b)) return false;
+        a = lookup(c.last, n.xint, n.xk, NEVER);
+        b = lookup(c.last, true, c.me, NEVER);
         return atom_code(a > b, out);
     case AFTER:
-        if (!lookup(c.last, n.x, NEVER, &a) || !lookup(c.last, n.y, NEVER, &b)) return false;
+        a = lookup(c.last, n.xint, n.xk, NEVER);
+        b = lookup(c.last, n.yint, n.yk, NEVER);
         return atom_code(a > b, out);
     case COUNT:
-        if (!lookup(c.counts, n.x, 0, &a)) return false;
+        a = lookup(c.counts, n.xint, n.xk, 0);
         return atom_code(std::min(a, n.k), out);
     case PROG_DT:
-        if (!lookup(c.last, n.x_me ? c.me : n.x, NEVER, &a)) return false;
-        if (!lookup(c.last, n.y_me ? c.me : n.y, NEVER, &b)) return false;
+        a = n.x_me ? lookup(c.last, true, c.me, NEVER) : lookup(c.last, n.xint, n.xk, NEVER);
+        b = n.y_me ? lookup(c.last, true, c.me, NEVER) : lookup(c.last, n.yint, n.yk, NEVER);
         if (a == NEVER || b == NEVER) {
             *out = 0;                              // "never"
             return true;
@@ -240,7 +244,7 @@ bool eval(const Model &m, int ni, const Ctx &c, uint64_t *out) {
         if (n.in_test) return atom_code(0 < v && (n.k_none || v <= n.k), out);
         return atom_code(pymod(v, n.k), out);
     case PROG_N:
-        if (!lookup(c.counts, n.x, 0, &v)) return false;
+        v = lookup(c.counts, n.xint, n.xk, 0);
         if (n.in_test) return atom_code(0 < v && (n.k_none || v <= n.k), out);
         return atom_code(pymod(v, n.k), out);
     case AND: {
@@ -341,19 +345,42 @@ PyObject *py_compile(PyObject *, PyObject *args) {
     return PyCapsule_New(m, "asi.plan", free_model);
 }
 
-bool parse_ctx(PyObject *args, Model **m, Ctx *c, long long *extra, int *skip) {
-    PyObject *cap;
-    if (!PyArg_ParseTuple(args, "OOLLOOOLp", &cap, &c->inv, &c->t, &c->tries, &c->last, &c->counts,
-                          &c->me, extra, skip))
-        return false;
-    *m = (Model *)PyCapsule_GetPointer(cap, "asi.plan");
-    if (!*m) return false;
-    if (!PyAnySet_Check(c->inv) || !PyDict_Check(c->last)
-        || !(c->counts == Py_None || PyDict_Check(c->counts))) {
-        PyErr_SetString(PyExc_TypeError, "inv — множество, last/counts — словари");
-        return false;
+// словарь Python {int: int} -> KV; false — не числа (тогда вызов считается на Python)
+bool to_kv(PyObject *d, KV *out) {
+    PyObject *k, *v;
+    Py_ssize_t pos = 0;
+    out->clear();
+    out->reserve((size_t)PyDict_GET_SIZE(d));
+    while (PyDict_Next(d, &pos, &k, &v)) {
+        long long a, b;
+        if (!get_ll(k, &a) || !get_ll(v, &b)) return false;
+        out->push_back({a, b});
     }
     return true;
+}
+
+// 1 — готово; 0 — ошибка Python (исключение); -1 — значения не числа (None, считать на Python)
+int parse_ctx(PyObject *args, Model **m, Ctx *c, KV *last, KV *counts, long long *extra, int *skip) {
+    PyObject *cap, *plast, *pcounts, *pme;
+    if (!PyArg_ParseTuple(args, "OOLLOOOLp", &cap, &c->inv, &c->t, &c->tries, &plast, &pcounts,
+                          &pme, extra, skip))
+        return 0;
+    *m = (Model *)PyCapsule_GetPointer(cap, "asi.plan");
+    if (!*m) return 0;
+    if (!PyAnySet_Check(c->inv) || !PyDict_Check(plast)
+        || !(pcounts == Py_None || PyDict_Check(pcounts))) {
+        PyErr_SetString(PyExc_TypeError, "inv — множество, last/counts — словари");
+        return 0;
+    }
+    if (!get_ll(pme, &c->me) || !to_kv(plast, last)) return -1;
+    if (pcounts == Py_None) {
+        c->counts = nullptr;
+    } else {
+        if (!to_kv(pcounts, counts)) return -1;
+        c->counts = counts;
+    }
+    c->last = last;
+    return 1;
 }
 
 // ошибка Python — исключение; просто «вне рамок» (значение не влезло в код) — None,
@@ -369,7 +396,9 @@ PyObject *py_predict(PyObject *, PyObject *args) {
     Ctx c;
     long long extra;
     int skip;
-    if (!parse_ctx(args, &m, &c, &extra, &skip)) return nullptr;
+    KV last, counts;
+    int ok = parse_ctx(args, &m, &c, &last, &counts, &extra, &skip);
+    if (ok <= 0) return ok ? fail() : nullptr;
     double p;
     bool u;
     if (!predict(*m, c, skip, &p, &u)) return fail();
@@ -383,7 +412,9 @@ PyObject *py_probs(PyObject *, PyObject *args) {
     Ctx c;
     long long extra;
     int skip;
-    if (!parse_ctx(args, &m, &c, &extra, &skip)) return nullptr;
+    KV last, counts;
+    int ok = parse_ctx(args, &m, &c, &last, &counts, &extra, &skip);
+    if (ok <= 0) return ok ? fail() : nullptr;
     std::vector<double> out(m->hyps.size());
     for (size_t i = 0; i < m->hyps.size(); ++i) {
         const Hyp &h = m->hyps[i];
@@ -408,7 +439,9 @@ PyObject *py_scan(PyObject *, PyObject *args) {
     Ctx base;
     long long max_wait;
     int skip;
-    if (!parse_ctx(args, &m, &base, &max_wait, &skip)) return nullptr;
+    KV last, counts;
+    int ok = parse_ctx(args, &m, &base, &last, &counts, &max_wait, &skip);
+    if (ok <= 0) return ok ? fail() : nullptr;
     long long n_t = base.tries;
     int mode = 0;
     long long cost = 0;
@@ -453,7 +486,10 @@ struct State {
 long long pkey(long long x, long long y) { return (x + (1LL << 20)) * (1LL << 21) + (y + (1LL << 20)); }
 
 std::string skey(const State &s) {
-    std::vector<long long> v = {s.x, s.y, s.inv, (long long)s.taken.size(), (long long)s.ev.size()};
+    // сразу нужного размера: рост по одному элементу съедал ~10% времени поиска
+    std::vector<long long> v;
+    v.reserve(5 + 2 * s.taken.size() + 3 * s.ev.size());
+    v.insert(v.end(), {s.x, s.y, (long long)s.inv, (long long)s.taken.size(), (long long)s.ev.size()});
     for (auto &t : s.taken) { v.push_back(t.first); v.push_back(t.second); }
     for (auto &e : s.ev) { v.push_back(e.x); v.push_back(e.age); v.push_back(e.k); }
     return std::string((const char *)v.data(), v.size() * sizeof(long long));
@@ -573,7 +609,7 @@ PyObject *py_search(PyObject *, PyObject *args) {
     }
     auto in_trig = [&](long long t) { return std::find(trig_v.begin(), trig_v.end(), t) != trig_v.end(); };
 
-    std::vector<State> states;
+    std::deque<State> states;                      // deque: ссылки живут, пока он растёт
     std::vector<long long> dist;
     std::vector<int> first;                        // -1 — ещё ни одного шага
     std::unordered_map<std::string, int> index;
@@ -593,7 +629,7 @@ PyObject *py_search(PyObject *, PyObject *args) {
     while (!q.empty()) {
         int si = q.front();
         q.pop_front();
-        const State s = states[si];               // копия: states растёт
+        const State &s = states[si];
         long long ds = dist[si];
         int fs = first[si];
         auto type_at = [&](long long px, long long py, long long *t) -> bool {
@@ -641,8 +677,9 @@ PyObject *py_search(PyObject *, PyObject *args) {
             double pm, unsure, ig, raw = 0.0;
             if (ptp.timed) {
                 // ключ, как в Python: (t, inv, ds, ev, came) — клетка и taken в нём не участвуют
-                std::vector<long long> kv = {t, (long long)s.inv, ds, has_came ? 1 : 0, came,
-                                             (long long)s.ev.size()};
+                std::vector<long long> kv;
+                kv.reserve(6 + 3 * s.ev.size());
+                kv.insert(kv.end(), {t, (long long)s.inv, ds, has_came ? 1 : 0, came, (long long)s.ev.size()});
                 for (auto &e : s.ev) { kv.push_back(e.x); kv.push_back(e.age); kv.push_back(e.k); }
                 std::string key((const char *)kv.data(), kv.size() * sizeof(long long));
                 auto ti = S.tcache.find(key);
@@ -704,6 +741,7 @@ PyObject *py_search(PyObject *, PyObject *args) {
                 }
                 int ninv = ei->second;
                 std::vector<Ev> nev;
+                nev.reserve(s.ev.size() + 1);
                 if (grammar) {
                     long long again = 0;
                     bool tt = in_trig(t);
