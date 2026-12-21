@@ -427,12 +427,31 @@ class Passability:
         """Сколько бит о том, какая гипотеза верна, даст попытка пройти с этим в руках.
         Это взаимная информация исхода и гипотезы: H(смесь) − среднее H(гипотез).
         Большая, когда правдоподобные гипотезы предсказывают разное."""
-        names = list(self.hyps)
-        loss = np.array([self.hyps[n]["loss"] for n in names])
-        w = np.exp(-(loss - loss.min()))
-        w /= w.sum()
         c = self._ctx(when, ctx)
-        ps = np.array([self._p(self.hyps[n], self._cond(n, inv, c)) for n in names])
+        ps = None
+        if _native is not None and self.forget == 1.0 and "tries" in c:
+            # вероятности всех гипотез — на C++ (до бита те же); веса гипотез между
+            # учёбой не меняются — запоминаются; дальше та же математика numpy
+            if self._short is None:
+                self._short = {}
+            if "all" not in self._short:
+                loss = np.array([h["loss"] for h in self.hyps.values()])
+                w = np.exp(-(loss - loss.min()))
+                w /= w.sum()
+                self._short["all"] = (_native.compile([(n, h["loss"], h["counts"]) for n, h in
+                                                       self.hyps.items()], self.no_data, self.plausible), w)
+            model, w = self._short["all"]
+            if model is not None:
+                buf = _native.probs(model, inv, c["t"], c["tries"], c["last"], c.get("counts"),
+                                    c.get("me"), 0, False)
+                if buf is not None:
+                    ps = np.frombuffer(buf)
+        if ps is None:
+            names = list(self.hyps)
+            loss = np.array([self.hyps[n]["loss"] for n in names])
+            w = np.exp(-(loss - loss.min()))
+            w /= w.sum()
+            ps = np.array([self._p(self.hyps[n], self._cond(n, inv, c)) for n in names])
         return float(max(0.0, _h2(float(w @ ps)) - float(w @ _h2(ps))))
 
     def _recompose(self, top=5, keep=30):

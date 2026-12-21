@@ -52,7 +52,7 @@ class TestNative(unittest.TestCase):
         self.same(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)
 
     def test_predict_matches(self):
-        """Предсказание двери на C++ = Passability.predict на множестве ситуаций."""
+        """Предсказание двери и ожидаемые биты на C++ = Python на множестве ситуаций."""
         a = C.CausalAgent(seed=7, **CUR)
         env = exam.world(1004)[0]
         from asi.arena import live
@@ -69,6 +69,12 @@ class TestNative(unittest.TestCase):
                     got = plan.predict(fast, inv, ctx["t"], tries, ctx["last"], ctx.get("counts"),
                                        RIDDLE, 0, False)
                     self.assertEqual((got[0], bool(got[1])), (want[0], bool(want[1])))
+                    fast_ig = pt.info_gain(inv, ctx=ctx)
+                    keep, C._native = C._native, None
+                    try:
+                        self.assertEqual(fast_ig, pt.info_gain(inv, ctx=ctx))   # биты — до бита
+                    finally:
+                        C._native = keep
 
 
 if __name__ == "__main__":

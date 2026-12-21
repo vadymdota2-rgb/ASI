@@ -375,6 +375,31 @@ PyObject *py_predict(PyObject *, PyObject *args) {
     return Py_BuildValue("(dO)", p, u ? Py_True : Py_False);
 }
 
+// probs(модель, inv, t, tries, last, counts, me, 0, 0) -> байты: вероятность пройти по
+// каждой гипотезе (как _p(h, _cond(...)) в Passability.info_gain), или None
+PyObject *py_probs(PyObject *, PyObject *args) {
+    Model *m;
+    Ctx c;
+    long long extra;
+    int skip;
+    if (!parse_ctx(args, &m, &c, &extra, &skip)) return nullptr;
+    std::vector<double> out(m->hyps.size());
+    for (size_t i = 0; i < m->hyps.size(); ++i) {
+        const Hyp &h = m->hyps[i];
+        uint64_t code;
+        if (!eval(*m, h.root, c, &code)) return fail();
+        auto it = std::lower_bound(h.table.begin(), h.table.end(),
+                                   std::make_pair(code, std::make_pair(LLONG_MIN, LLONG_MIN)));
+        long long mv = 0, nv = 0;
+        if (it != h.table.end() && it->first == code) {
+            mv = it->second.first;
+            nv = it->second.second;
+        }
+        out[i] = ((double)mv + 0.5) / (double)(nv + 1);
+    }
+    return PyBytes_FromStringAndSize((const char *)out.data(), (Py_ssize_t)(out.size() * sizeof(double)));
+}
+
 // scan(модель, inv, t0, n_t, last, counts, me, max_wait, skip) -> (режим, w, p, unsure)
 // режим: 0 — сразу, 1 — подождать w, 2 — толкнуть w раз (как в _timed_view)
 PyObject *py_scan(PyObject *, PyObject *args) {
@@ -755,6 +780,7 @@ PyMethodDef methods[] = {
     {"compile", py_compile, METH_VARARGS, "скомпилировать короткий список гипотез"},
     {"predict", py_predict, METH_VARARGS, "предсказание (как Passability.predict)"},
     {"scan", py_scan, METH_VARARGS, "ждать/толкать (как цикл в _timed_view)"},
+    {"probs", py_probs, METH_VARARGS, "вероятности всех гипотез (для info_gain)"},
     {"search", py_search, METH_VARARGS, "поиск плана (как цикл в CausalAgent.act)"},
     {nullptr, nullptr, 0, nullptr}};
 
