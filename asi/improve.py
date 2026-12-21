@@ -47,7 +47,7 @@ DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
            "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False,
            "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False, "optimism": 0.0, "mix": 0.0, "hyper": 0.0, "think": 0,
-           "grammar": False, "invent": False, "grow": False, "probe": 0.0, "recall": 0, "verify": 0.0, "fit": False}
+           "grammar": False, "invent": False, "grow": False, "probe": 0.0, "recall": 0, "verify": 0.0, "fit": False, "regrow": False}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
@@ -73,7 +73,8 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "grow": (False, (True,)),             # правила из трёх и больше частей
          "probe": (0.0, (2.0, 4.0)),           # опыты: план следит за событиями правдоподобных гипотез
          "verify": (0.0, (1.0, 2.0)),
-         "fit": (False, (True,))}              # граница окна «a позже b не больше k» — из опыта          # удивление — проверить перемену, а не стирать знание сразу
+         "fit": (False, (True,)),              # граница окна «a позже b не больше k» — из опыта
+         "regrow": (False, (True,))}           # где появляется новое — из опыта (шаг 4.28, пока выключено)          # удивление — проверить перемену, а не стирать знание сразу
 # think (предел состояний плана за шаг) — ручка скорости, а не ума: её не ищут, она
 # ставится вручную после проверки «результат тот же» (шаг 4.15)
 BOOLS = {"events", "compose", "clean", "trail", "drop", "grammar", "invent", "grow", "fit"}
