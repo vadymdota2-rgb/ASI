@@ -7,6 +7,7 @@
 правил. Самые горячие вычисления повторены на C++ (asi/native/plan.cpp), до бита.
 """
 
+import copy
 import itertools
 from collections import defaultdict
 
@@ -24,6 +25,7 @@ COUNT = 3          # счёт событий: 0, 1, 2, «3 и больше»
 WINDOWS = (2, 4, 8, 12, None)   # проверка «значение в окне (0, k]» (None — просто > 0)
 MODS = (2, 3)                   # проверка «остаток от деления на m»
 NEVER = -10**9
+VERIFY_WINDOW = 20              # сколько попыток новичок (проверка перемены) соревнуется
 
 
 def _h2(p):
@@ -36,7 +38,7 @@ class Passability:
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
-                 grammar=False, invent=False, grow=False, recall=()):
+                 grammar=False, invent=False, grow=False, recall=(), verify=0.0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -71,6 +73,13 @@ class Passability:
         # мир, видимо, изменился — знание об этом типе клетки сбрасывается и перепроверяется
         self.surprise = surprise
         self.resets = 0
+        # проверка перемены (шаг 4.26): удивление ещё не значит, что мир изменился —
+        # бывает, что просто ошибся прогноз (правило из трёх частей, редкий случай).
+        # При verify > 0 знание не стирается сразу: рядом заводится «новичок» — та же
+        # модель с чистого листа, — и обе предсказывают следующие попытки. Новичок
+        # побеждает (опыт стирается), только если объясняет их на verify нат лучше;
+        # иначе через VERIFY_WINDOW попыток он исчезает, а знание остаётся
+        self.verify, self.rival = verify, None
         # забывание со временем: опыт t шагов назад весит forget^t. Тогда старое знание
         # само становится неуверенным, и его хочется перепроверить (если мир изменился)
         self.forget, self.clock = forget, clock or (lambda: 0)
@@ -278,6 +287,45 @@ class Passability:
         """Какая доля ожидаемой информации здесь действительно получается (0..1)."""
         return min(1.0, (self.realized_bits + 0.05) / (self.expected_bits + 0.05))
 
+    def _mixed(self):
+        """Беречь есть что, только если опыт видел оба исхода. «Всегда закрыто» (или
+        «всегда открыто») — не знание, а его отсутствие: первый же иной исход стирает его
+        сразу, как раньше (сейф: новичок ждал бы попыток, которых план, верящий
+        в «закрыто», не сделает никогда)."""
+        seen = {m for _, m, _ in self.hist}
+        return len(seen) == 2
+
+    def _newcomer(self):
+        """Та же модель с чистого листа (как после сброса) и счёт потерь против старой."""
+        r = copy.copy(self)
+        r.hist, r.timed, r.surprise, r.rival, r.track_info = [], False, 0.0, None, False
+        r.hyps = {name: self._fresh() for name in self.hyps}
+        r.marks, r.invented, r._short = set(self.marks), list(self.invented), None
+        return {"model": r, "old": 0.0, "new": 0.0, "n": 0}
+
+    def _judge(self, inv, moved, ctx):
+        """Попытка при живом новичке: обе модели предсказывают её, новичок учится.
+        True — новичок победил и занял место (эта попытка уже учтена в нём)."""
+        r = self.rival
+        new = r["model"]
+        p_old = self.predict(inv, ctx=ctx)[0]
+        p_new = new.predict(inv, ctx=ctx)[0]
+        r["old"] -= np.log(max(1e-9, p_old if moved else 1 - p_old))
+        r["new"] -= np.log(max(1e-9, p_new if moved else 1 - p_new))
+        r["n"] += 1
+        new.learn(inv, moved, ctx)
+        if r["old"] - r["new"] >= self.verify:
+            keep = {k: getattr(self, k) for k in ("surprise", "track_info", "resets",
+                                                  "expected_bits", "realized_bits")}
+            self.__dict__.update(new.__dict__)
+            self.__dict__.update(keep)
+            self.rival = None
+            self._short = None
+            return True
+        if r["n"] >= VERIFY_WINDOW:
+            self.rival = None                    # ошибка прогноза, а не перемена
+        return False
+
     def learn(self, inv, moved, ctx=None, planned=None):
         """planned — сколько бит обещал план, который привёл к этой попытке."""
         self._short = None
@@ -297,6 +345,7 @@ class Passability:
             got = float(np.sum(w1 * np.log2(np.maximum(w1, 1e-12) / np.maximum(w0, 1e-12))))
             self.expected_bits = 0.9 * self.expected_bits + exp_bits
             self.realized_bits = 0.9 * self.realized_bits + max(0.0, got)
+        born = False
         if self.surprise:
             # судят простые гипотезы: почти верная составная («порядок», «И») иначе
             # стирала бы знания раз за разом (в кнопке — 109 сбросов за жизнь)
@@ -307,11 +356,20 @@ class Passability:
                 # не угадала и лучшая гипотеза целиком (верная составная — не повод стирать)
                 q, _ = self.predict(inv, ctx=ctx)
                 shock = (q if moved else 1 - q) < self.surprise
-            if shock:
+            if shock and self.rival is None and self.verify and self._mixed():
+                # внимание: клетку стоит изучить заново. Удивившая попытка учит новичка,
+                # но в счёт не идёт: по ней его и выбрали (иначе фора ему заранее)
+                self.resets += 1
+                self.rival = self._newcomer()
+                self.rival["model"].learn(inv, moved, ctx)
+                born = True
+            elif shock and self.rival is None:
                 self.resets += 1
                 self.hist.clear()
                 self.hyps = {name: self._fresh() for name in self.hyps}
                 self.timed = False
+        if self.rival is not None and not born and self._judge(inv, moved, ctx):
+            return
         self.hist.append((inv, moved, ctx))
         if len(self.hist) > 400:
             self.hist.pop(0)
