@@ -41,6 +41,9 @@ __all__ = ["CausalAgent", "Passability", "FEATURES", "default_formula", "evaluat
            "formula_text", "COUNT", "DECAY", "MODS", "NEVER", "NO_DATA", "PLAUSIBLE", "WINDOWS", "_h2"]
 
 
+KEEP_SURE = 0.8     # беречь дверь, только если прогнозы у неё сбываются так часто (скользящая доля)
+
+
 class CausalAgent:
     name = "агент v2"
 
@@ -49,7 +52,7 @@ class CausalAgent:
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, fit=False,
-                 regrow=False, retest=False, constitution=True):
+                 regrow=False, retest=False, keep=0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -139,6 +142,12 @@ class CausalAgent:
         # любопытство ко времени (revisit.py): где появляется видимое (regrow, шаг 4.28)
         # и где меняется скрытое (retest, шаг 4.29) — из опыта, а не по догадке
         self.revisit = Revisit(stale, regrow, retest)
+        # не ломать открытое (шаг 4.30): дверь сейчас, по модели, открыта, а наступить на
+        # кнопку X — закроет её («Y не позже N шагов после X»: нажал Y ещё раз — окно ушло).
+        # Тогда путь через X дороже на keep шагов (столько примерно стоит ритуал заново).
+        # Без этого агент мимоходом топтал кнопку по пути к еде и перед каждым
+        # возвращением повторял ритуал (в мирах с промежутком — больше чем через раз)
+        self.keep, self.outcomes, self.hits = keep, defaultdict(set), defaultdict(float)
         self.constitution = constitution
         # формула решения: сумма слагаемых [коэффициент, [чувства]]; её может переписывать самоулучшение
         self.formula = formula if formula is not None else default_formula(explore, experiment)
@@ -170,22 +179,18 @@ class CausalAgent:
     def _timed_view(self, pt, t, inv, d, dist_s, ev, suspect, came=None):
         """Как выглядит клетка с правилом во времени, если прийти к ней через d−1 ход:
         (ждать/толкать, сколько, вероятность пройти, стоит ли проверить, биты, ценность знания)."""
-        last = self.last_on
-        if came is not None or ev is not None:
-            last = dict(last)
-        if came is not None:                     # на эту клетку план вступил шаг назад
-            last[came] = self.now + dist_s - 1
-        counts = self.since[t] if self.grammar else None
-        if ev is not None and self.grammar:      # несколько событий, новые первыми
-            prev, counts = None, dict(counts)
-            for x, age, k in ev:
-                v = self.now + dist_s - age - 1
-                if prev is not None and v >= prev:
-                    v = prev - 1                 # «давно» у обоих: порядок всё равно помнится
-                last[x] = prev = v
-                counts[x] = counts.get(x, 0) + k  # и сколько раз нажал в плане
-        elif ev is not None:
-            last[ev[0]] = self.now + dist_s - ev[1] - 1
+        fast = None if (self.mix or self.optimism) else pt.fast()
+        allm = pt.gain_model() if fast is not None else None
+        if allm is not None:                     # всё до бит — одним вызовом C++ (plan.cpp: tview)
+            got = _nat.plan.tview(fast, allm[0], allm[1], inv, self.now, d, dist_s, self.n[t],
+                                  self.last_on, came, self.since[t] if self.grammar else None, ev,
+                                  bool(self.grammar), t, self.max_wait, pt.clean and not pt.timed)
+            if got is not None:
+                code, cost, pm, unsure, raw = got
+                mode = (None, "wait", "push")[code]
+                return self._timed_tail(pt, t, inv, mode, cost, pm, unsure, raw, suspect,
+                                        lambda: self._timed_ctx(t, d, dist_s, ev, came, cost, mode))
+        last, counts = self._timed_last(t, dist_s, ev, came)
 
         def ctx_at(extra, tries):
             c = {"t": self.now + d - 1 + extra, "last": last, "tries": self.n[t] + tries, "me": t}
@@ -197,7 +202,6 @@ class CausalAgent:
             p = pt.mixture(inv, c, self.mix) if self.mix else pt.predict(inv, ctx=c)[0]
             return max(p, pt.optimistic(inv, c, self.optimism)) if self.optimism else p
 
-        fast = None if (self.mix or self.optimism) else pt.fast()
         if fast is not None:                     # то же самое на C++ (asi/native/plan.cpp)
             fast = _nat.plan.scan(fast, inv, self.now + d - 1, self.n[t], last, counts,
                                 t, self.max_wait, pt.clean and not pt.timed)
@@ -218,22 +222,74 @@ class CausalAgent:
             pm, unsure = pt.predict(inv, ctx=ctx)
         if self.optimism or self.mix:
             pm = opens(ctx)
+        raw = pt.info_gain(inv, ctx=ctx)
+        return self._timed_tail(pt, t, inv, mode, cost, pm, unsure, raw, suspect, lambda: ctx)
+
+    def _timed_last(self, t, dist_s, ev, came):
+        """Когда что было (last) и сколько раз (counts) к моменту попытки: прошлое + план."""
+        last = self.last_on
+        if came is not None or ev is not None:
+            last = dict(last)
+        if came is not None:                     # на эту клетку план вступил шаг назад
+            last[came] = self.now + dist_s - 1
+        counts = self.since[t] if self.grammar else None
+        if ev is not None and self.grammar:      # несколько событий, новые первыми
+            prev, counts = None, dict(counts)
+            for x, age, k in ev:
+                v = self.now + dist_s - age - 1
+                if prev is not None and v >= prev:
+                    v = prev - 1                 # «давно» у обоих: порядок всё равно помнится
+                last[x] = prev = v
+                counts[x] = counts.get(x, 0) + k  # и сколько раз нажал в плане
+        elif ev is not None:
+            last[ev[0]] = self.now + dist_s - ev[1] - 1
+        return last, counts
+
+    def _timed_ctx(self, t, d, dist_s, ev, came, cost, mode):
+        """Ситуация попытки (для сомнения): как в _timed_view после ожидания."""
+        last, counts = self._timed_last(t, dist_s, ev, came)
+        c = {"t": self.now + d - 1 + cost, "last": last,
+             "tries": self.n[t] + (cost if mode == "push" else 0), "me": t}
+        if counts is not None:
+            c["counts"] = counts
+        return c
+
+    def _timed_tail(self, pt, t, inv, mode, cost, pm, unsure, raw, suspect, ctx):
+        """Конец _timed_view: биты × честность опытов, сомнение, новизна."""
         # гипотез-программ много, и среди них всегда есть непроверенная «здесь
         # и сейчас» — флаг «не проверено» горел бы вечно. Для таких клеток
         # «стоит проверить» = ожидаю узнать ощутимо (биты × честность опытов)
-        raw = pt.info_gain(inv, ctx=ctx)
         real = raw * pt.efficiency()
         if pt.events:
             unsure = real > 0.05
         if t in suspect:
             # сомнение: не пробовал «с этим в руках сразу после X» — стоит попробовать
-            nov = max(pt.novelty(inv, x, ctx) for x in suspect[t])
+            c = ctx()
+            nov = max(pt.novelty(inv, x, c) for x in suspect[t])
             real += nov
             unsure = unsure or nov > 0.2
         ig = real if self._need_info else 0.0
         if self._need_info:
             ig += 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1)) + self.revisit.bits(t, inv, self.now)
         return mode, cost, pm, unsure, raw, ig
+
+    def _breakers(self, inv, trig):
+        """На какие кнопки сейчас лучше не наступать: дверь, которая (по модели) открыта
+        прямо сейчас, после такого нажатия была бы закрыта. Только двери, что и пускали,
+        и не пускали (их правило зависит от событий), и только события плана (trig)."""
+        out = set()
+        for t, pt in self.pass_.items():
+            if not pt.timed or len(self.outcomes[t]) < 2 or not self._allowed(t):
+                continue
+            if self.hits[t] < KEEP_SURE:
+                continue                         # правило понято не до конца: беречь догадку незачем
+            if self._timed_view(pt, t, inv, 1, 0, None, {})[2] < 0.5:
+                continue                         # закрыта и так: ломать нечего
+            for x in sorted(trig - out):
+                ev = ((x, 0, 1),) if self.grammar else (x, 0)
+                if self._timed_view(pt, t, inv, 1, 0, ev, {})[2] < 0.5:
+                    out.add(x)
+        return out
 
     def act(self, obs):
         pos, inv0 = obs["pos"], obs["inventory"]
@@ -298,6 +354,7 @@ class CausalAgent:
                 need = max(need, min(3, len(trig)))
             self.slots = 3 if need >= 3 else 2
         seen = self.revisit.seen_for_plan(self.seen, self.now)
+        breakers = self._breakers(inv0, trig) if self.keep else set()
         if _nat.plan is not None:
             # тот же поиск на C++ (asi/native/plan.cpp); Python отвечает только на вопросы,
             # которые внутри шага не меняются, — по разу на каждый
@@ -322,10 +379,11 @@ class CausalAgent:
                                  seen, self.now, float(self.stale), self.horizon, self.think,
                                  bool(self.trail), bool(self.drop), self.drops[0] > self.drops[1],
                                  bool(self.grammar), bool(self.compose), self.max_wait, self.slots,
-                                 COUNT, STAY, frozenset(trig), ptype, sview, tview, self._effect)
-            A = np.frombuffer(buf).reshape(-1, 14)     # только для чтения: копия не нужна
+                                 COUNT, STAY, frozenset(trig), frozenset(breakers),
+                                 ptype, sview, tview, self._effect)
+            A = np.frombuffer(buf).reshape(-1, 15)     # только для чтения: копия не нужна
         else:
-            start = (pos, inv0, frozenset(), None)
+            start = (pos, inv0, frozenset(), None, False)
             dist, first = {start: 0}, {start: None}
             q = deque([start])
             cand = []                                 # (действие, расстояние, R, U, F, S, M, I, N, P)
@@ -334,7 +392,7 @@ class CausalAgent:
             per_t = {}                               # (R, N) клетки типа t в этом шаге
             view, mp, rat = obs["view"], self.map, self.reward_at
             while q:
-                c, inv, taken, ev = s = q.popleft()
+                c, inv, taken, ev, broke = s = q.popleft()
                 left = dict(taken) if self.drop else None   # клетка плана -> что в ней теперь
                 ds, fs = dist[s], first[s]
                 came = None                            # с какой клетки попытка (для trail)
@@ -353,7 +411,8 @@ class CausalAgent:
                     else:
                         t = 0 if p in taken else view.get(p, mp.get(p))
                     if t is None:
-                        cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1, 0.0, p[0], p[1]))
+                        cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1, 0.0, p[0], p[1],
+                                     float(broke)))
                         continue
                     if t not in allowed:
                         allowed[t] = self._allowed(t)
@@ -424,20 +483,20 @@ class CausalAgent:
                             nt = frozenset({**left, p: k}.items())
                         else:
                             nt = taken | {p}
-                        ns = (p, ninv, nt, nev)
+                        ns = (p, ninv, nt, nev, broke or t in breakers)
                         stale = min(1.0, (self.now - seen.get(p, 0)) / self.stale)
                         if ns not in dist and ds < self.horizon and not (self.think and len(dist) >= self.think):
                             dist[ns], first[ns] = d, fa
                             q.append(ns)
                     cand.append((fa, d, r, float(unsure), 0.0, stale, m, ig,
-                                 nov, pm, t, raw, p[0], p[1]))
-            A = np.array(cand, dtype=float).reshape(-1, 14)
+                                 nov, pm, t, raw, p[0], p[1], float(broke or t in breakers)))
+            A = np.array(cand, dtype=float).reshape(-1, 15)
         if len(A):
             feats = {"R": A[:, 2], "U": A[:, 3], "F": A[:, 4], "S": A[:, 5], "M": A[:, 6],
                      "I": A[:, 7], "N": A[:, 8], "P": A[:, 9],
                      "H": np.full(len(A), hunger), "Sat": np.full(len(A), 1.0 / hunger),
                      "D": np.full(len(A), min(1.0, (self.now - self.last_food) / 300))}
-            far = self.discount ** A[:, 1]
+            far = self.discount ** (A[:, 1] + self.keep * A[:, 14]) if self.keep else self.discount ** A[:, 1]
             if self.hyper:                        # вблизи — как было, вдали — гипербола
                 far = np.maximum(far, 1.0 / (1.0 + self.hyper * A[:, 1]))
             score = evaluate_formula(self.formula, feats, len(A)) * far
@@ -481,6 +540,7 @@ class CausalAgent:
         if self.compose:
             ctx["rare"] = frozenset(x for x, k in self.count.items() if 0 < k <= 2)
         self.n[t] += 1
+        self.outcomes[t].add(moved)
         self.fresh[t] += 1
         self.rew[t] += r
         if r > 0:
@@ -492,6 +552,8 @@ class CausalAgent:
         for i in inv - ninv:
             self.lose[t][i] += 1
         pt = self.pass_[t]
+        if self.keep:                            # сбылся ли прогноз (до учёбы на этой попытке)
+            self.hits[t] = 0.9 * self.hits[t] + 0.1 * ((pt.predict(inv, ctx=ctx)[0] >= 0.5) == moved)
         resets, changes = pt.resets, pt.changes
         pt.learn(inv, moved, ctx, planned=self.promise.pop(t, None))
         self.revisit.attempt(t, inv, moved, self.now, pt.changes - changes)

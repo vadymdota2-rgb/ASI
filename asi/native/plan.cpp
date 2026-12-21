@@ -412,6 +412,36 @@ inline double h2(double p) {
     return -(p * std::log2(p) + (1 - p) * std::log2(1 - p));
 }
 
+// d[x] = v (как присваивание в словаре Python: есть ключ — заменить, нет — добавить)
+inline void put(KV *d, long long x, long long v) {
+    for (auto &kv : *d)
+        if (kv.first == x) { kv.second = v; return; }
+    d->push_back({x, v});
+}
+
+// взаимная информация исхода и гипотезы (как Passability.info_gain); false — вне рамок
+bool gain_of(const Model &m, const double *w, const Ctx &c, double *out) {
+    double mix = 0.0, ent = 0.0;
+    for (size_t i = 0; i < m.hyps.size(); ++i) {
+        const Hyp &h = m.hyps[i];
+        uint64_t code;
+        if (!eval(m, h.root, c, &code)) return false;
+        auto it = std::lower_bound(h.table.begin(), h.table.end(),
+                                   std::make_pair(code, std::make_pair(LLONG_MIN, LLONG_MIN)));
+        long long mv = 0, nv = 0;
+        if (it != h.table.end() && it->first == code) {
+            mv = it->second.first;
+            nv = it->second.second;
+        }
+        double p = ((double)mv + 0.5) / (double)(nv + 1);
+        mix += w[i] * p;
+        ent += w[i] * h2(p);
+    }
+    double g = h2(mix) - ent;
+    *out = g > 0.0 ? g : 0.0;
+    return true;
+}
+
 // gain(модель, веса, inv, t, tries, last, counts, me, 0, 0) -> биты: взаимная информация
 // исхода попытки и гипотезы, H(смесь) − Σ w·H(p) (как Passability.info_gain), или None.
 // веса — байты float64 по гипотезе, в том же порядке, что и в compile
@@ -447,25 +477,9 @@ PyObject *py_gain(PyObject *, PyObject *args) {
         PyErr_SetString(PyExc_ValueError, "gain: весов не столько, сколько гипотез");
         return nullptr;
     }
-    const double *w = (const double *)PyBytes_AS_STRING(wb);
-    double mix = 0.0, ent = 0.0;
-    for (size_t i = 0; i < k; ++i) {
-        const Hyp &h = m->hyps[i];
-        uint64_t code;
-        if (!eval(*m, h.root, c, &code)) return fail();
-        auto it = std::lower_bound(h.table.begin(), h.table.end(),
-                                   std::make_pair(code, std::make_pair(LLONG_MIN, LLONG_MIN)));
-        long long mv = 0, nv = 0;
-        if (it != h.table.end() && it->first == code) {
-            mv = it->second.first;
-            nv = it->second.second;
-        }
-        double p = ((double)mv + 0.5) / (double)(nv + 1);
-        mix += w[i] * p;
-        ent += w[i] * h2(p);
-    }
-    double g = h2(mix) - ent;
-    return PyFloat_FromDouble(g > 0.0 ? g : 0.0);
+    double g;
+    if (!gain_of(*m, (const double *)PyBytes_AS_STRING(wb), c, &g)) return fail();
+    return PyFloat_FromDouble(g);
 }
 
 // scan(модель, inv, t0, n_t, last, counts, me, max_wait, skip) -> (режим, w, p, unsure)
@@ -503,6 +517,91 @@ PyObject *py_scan(PyObject *, PyObject *args) {
 }
 
 
+// tview(fast, all, веса, inv, now, d, dist_s, n_t, last_on, came, counts, ev, grammar, me,
+//       max_wait, skip) -> (режим, цена, p, unsure, raw) или None (тогда считает Python).
+// Всё, что делает CausalAgent._timed_view до «честности опытов», одним вызовом: контекст
+// попытки (последние события + те, что в плане), ждать/толкать (как scan) и биты (как gain)
+PyObject *py_tview(PyObject *, PyObject *args) {
+    PyObject *fcap, *acap, *wb, *inv, *plast, *pcame, *pcounts, *pev;
+    long long now, d, dist_s, n_t, me, max_wait;
+    int grammar, skip;
+    if (!PyArg_ParseTuple(args, "OOOOLLLLOOOOpLLp", &fcap, &acap, &wb, &inv, &now, &d, &dist_s, &n_t,
+                          &plast, &pcame, &pcounts, &pev, &grammar, &me, &max_wait, &skip))
+        return nullptr;
+    Model *fm = (Model *)PyCapsule_GetPointer(fcap, "asi.plan");
+    if (!fm) return nullptr;
+    Model *am = (Model *)PyCapsule_GetPointer(acap, "asi.plan");
+    if (!am) return nullptr;
+    if (!PyBytes_Check(wb) || (size_t)PyBytes_GET_SIZE(wb) != am->hyps.size() * sizeof(double)
+        || !PyAnySet_Check(inv) || !PyDict_Check(plast) || !(pcounts == Py_None || PyDict_Check(pcounts))
+        || !(pev == Py_None || PyTuple_Check(pev))) {
+        PyErr_SetString(PyExc_TypeError, "tview: неверные типы");
+        return nullptr;
+    }
+    KV last, counts;
+    if (!to_kv(plast, &last)) return fail();
+    if (pcounts != Py_None && !to_kv(pcounts, &counts)) return fail();
+    if (pcame != Py_None) {                       // на эту клетку план вступил шаг назад
+        long long cm;
+        if (!get_ll(pcame, &cm)) return fail();
+        put(&last, cm, now + dist_s - 1);
+    }
+    if (pev != Py_None && grammar) {              // несколько событий, новые первыми
+        if (pcounts == Py_None) return fail();
+        bool has_prev = false;
+        long long prev = 0;
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(pev); ++i) {
+            PyObject *e = PyTuple_GET_ITEM(pev, i);
+            long long x, age, k;
+            if (!PyTuple_Check(e) || PyTuple_GET_SIZE(e) != 3 || !get_ll(PyTuple_GET_ITEM(e, 0), &x)
+                || !get_ll(PyTuple_GET_ITEM(e, 1), &age) || !get_ll(PyTuple_GET_ITEM(e, 2), &k))
+                return fail();
+            long long v = now + dist_s - age - 1;
+            if (has_prev && v >= prev) v = prev - 1;
+            put(&last, x, v);
+            prev = v;
+            has_prev = true;
+            put(&counts, x, lookup(&counts, true, x, 0) + k);
+        }
+    } else if (pev != Py_None) {
+        long long x, age;
+        if (PyTuple_GET_SIZE(pev) != 2 || !get_ll(PyTuple_GET_ITEM(pev, 0), &x)
+            || !get_ll(PyTuple_GET_ITEM(pev, 1), &age))
+            return fail();
+        put(&last, x, now + dist_s - age - 1);
+    }
+    Ctx base;
+    base.t = now + d - 1;
+    base.tries = n_t;
+    base.me = me;
+    base.inv = inv;
+    base.last = &last;
+    base.counts = pcounts == Py_None ? nullptr : &counts;
+    int mode = 0;
+    long long cost = 0;
+    double p;
+    bool u;
+    for (long long w = 0; w <= max_wait; ++w) {
+        Ctx c = base;
+        c.t = base.t + w;
+        if (!predict(*fm, c, skip, &p, &u)) return fail();
+        if (p > 0.5) { mode = 1; cost = w; break; }
+        if (1 <= w && w <= 3 && n_t) {
+            c.tries = n_t + w;
+            if (!predict(*fm, c, skip, &p, &u)) return fail();
+            if (p > 0.5) { mode = 2; cost = w; break; }
+        }
+    }
+    Ctx c = base;
+    c.t = base.t + cost;
+    c.tries = n_t + (mode == 2 ? cost : 0);
+    double raw;
+    if (!predict(*fm, c, skip, &p, &u) || !gain_of(*am, (const double *)PyBytes_AS_STRING(wb), c, &raw))
+        return fail();
+    return Py_BuildValue("(iLdOd)", mode, cost, p, u ? Py_True : Py_False, raw);
+}
+
+
 // ---------------------------------------------------------------------------
 // Поиск плана (цикл в ширину из CausalAgent.act): то же самое на C++. Состояние —
 // (клетка, что в руках, что изменено в клетках по пути, события в плане). Ответы,
@@ -517,17 +616,18 @@ struct State {
     int inv;
     std::vector<std::pair<long long, long long>> taken;   // клетка -> что в ней теперь
     std::vector<Ev> ev;
+    bool broke = false;                                   // по пути закрыл открытую дверь
 };
 
 long long pkey(long long x, long long y) { return (x + (1LL << 20)) * (1LL << 21) + (y + (1LL << 20)); }
 
 std::string skey(const State &s) {
     // сразу в строку нужного размера: без промежуточного вектора (одно выделение памяти)
-    size_t n = 5 + 2 * s.taken.size() + 3 * s.ev.size();
+    size_t n = 6 + 2 * s.taken.size() + 3 * s.ev.size();
     std::string k(n * sizeof(long long), '\0');
     long long *v = (long long *)&k[0];
     *v++ = s.x; *v++ = s.y; *v++ = (long long)s.inv;
-    *v++ = (long long)s.taken.size(); *v++ = (long long)s.ev.size();
+    *v++ = (long long)s.taken.size(); *v++ = (long long)s.ev.size(); *v++ = s.broke;
     for (auto &t : s.taken) { *v++ = t.first; *v++ = t.second; }
     for (auto &e : s.ev) { *v++ = e.x; *v++ = e.age; *v++ = e.k; }
     return k;
@@ -598,21 +698,22 @@ bool get_d(PyObject *o, double *v) {
 }
 
 // search(x, y, inv, view, map, reward_at, top, seen, now, stale, horizon, think, trail, drop,
-//        drop_here, grammar, compose, max_wait, slots, count, stay, trig,
-//        ptype, sview, tview, effect) -> байты кандидатов (по 14 чисел double)
+//        drop_here, grammar, compose, max_wait, slots, count, stay, trig, breakers,
+//        ptype, sview, tview, effect) -> байты кандидатов (по 15 чисел double;
+//        последнее — 1, если путь наступил на клетку из breakers: закрыл открытую дверь)
 PyObject *py_search(PyObject *, PyObject *args) {
     long long x0, y0, top, now, horizon, think, max_wait, slots, count_max, stay;
     double stale_k;
     int trail, drop, drop_here, grammar, compose;
-    PyObject *inv0, *view, *mp, *rat, *seen, *trig;
+    PyObject *inv0, *view, *mp, *rat, *seen, *trig, *brk;
     Search S;
-    if (!PyArg_ParseTuple(args, "LLOOOOLOLdLLpppppLLLLOOOOO", &x0, &y0, &inv0, &view, &mp, &rat, &top,
+    if (!PyArg_ParseTuple(args, "LLOOOOLOLdLLpppppLLLLOOOOOO", &x0, &y0, &inv0, &view, &mp, &rat, &top,
                           &seen, &now, &stale_k, &horizon, &think, &trail, &drop, &drop_here, &grammar,
-                          &compose, &max_wait, &slots, &count_max, &stay, &trig, &S.ptype_cb,
+                          &compose, &max_wait, &slots, &count_max, &stay, &trig, &brk, &S.ptype_cb,
                           &S.sview_cb, &S.tview_cb, &S.effect_cb))
         return nullptr;
     if (!PyDict_Check(view) || !PyDict_Check(mp) || !PyDict_Check(rat) || !PyDict_Check(seen)
-        || !PyAnySet_Check(trig) || !PyAnySet_Check(inv0)) {
+        || !PyAnySet_Check(trig) || !PyAnySet_Check(brk) || !PyAnySet_Check(inv0)) {
         PyErr_SetString(PyExc_TypeError, "search: неверные типы");
         return nullptr;
     }
@@ -631,21 +732,23 @@ PyObject *py_search(PyObject *, PyObject *args) {
         }
         for (auto &kv : r) S.mrew[kv.first] = top ? (double)kv.second / (double)top : 0.0;
     }
-    std::vector<long long> trig_v;
-    {
-        PyObject *it = PyObject_GetIter(trig), *o;
+    std::vector<long long> trig_v, brk_v;
+    for (auto pr : {std::make_pair(trig, &trig_v), std::make_pair(brk, &brk_v)}) {
+        PyObject *it = PyObject_GetIter(pr.first), *o;
         if (!it) return nullptr;
         while ((o = PyIter_Next(it))) {
             long long v;
             bool ok = get_ll(o, &v);
             Py_DECREF(o);
             if (!ok) { Py_DECREF(it); PyErr_SetString(PyExc_TypeError, "trig"); return nullptr; }
-            trig_v.push_back(v);
+            pr.second->push_back(v);
         }
         Py_DECREF(it);
         if (PyErr_Occurred()) return nullptr;
     }
     auto in_trig = [&](long long t) { return std::find(trig_v.begin(), trig_v.end(), t) != trig_v.end(); };
+    // наступить сюда — закрыть дверь, которая сейчас (по модели) открыта
+    auto in_brk = [&](long long t) { return std::find(brk_v.begin(), brk_v.end(), t) != brk_v.end(); };
 
     std::deque<State> states;                      // deque: ссылки живут, пока он растёт
     std::vector<long long> dist;
@@ -692,7 +795,7 @@ PyObject *py_search(PyObject *, PyObject *args) {
             long long t;
             if (!type_at(px, py, &t)) {
                 add_cand({(double)fa, (double)d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1.0, 0.0,
-                          (double)px, (double)py});
+                          (double)px, (double)py, s.broke ? 1.0 : 0.0});
                 continue;
             }
             auto pi = S.ptypes.find(t);
@@ -823,6 +926,7 @@ PyObject *py_search(PyObject *, PyObject *args) {
                 }
                 State ns;
                 ns.x = px; ns.y = py; ns.inv = ninv; ns.ev = std::move(nev);
+                ns.broke = s.broke || in_brk(t);
                 ns.taken = s.taken;
                 if (di->second.first) {
                     long long k = 0;
@@ -846,7 +950,7 @@ PyObject *py_search(PyObject *, PyObject *args) {
                 }
             }
             add_cand({(double)fa, (double)d, ptp.r, unsure, 0.0, stale, m, ig, ptp.nov, pm, (double)t, raw,
-                      (double)px, (double)py});
+                      (double)px, (double)py, (s.broke || in_brk(t)) ? 1.0 : 0.0});
         }
     }
     return PyBytes_FromStringAndSize((const char *)cand.data(), (Py_ssize_t)(cand.size() * sizeof(double)));
@@ -857,6 +961,7 @@ PyMethodDef methods[] = {
     {"predict", py_predict, METH_VARARGS, "предсказание (как Passability.predict)"},
     {"scan", py_scan, METH_VARARGS, "ждать/толкать (как цикл в _timed_view)"},
     {"gain", py_gain, METH_VARARGS, "биты от попытки (как Passability.info_gain)"},
+    {"tview", py_tview, METH_VARARGS, "вид двери во времени (как CausalAgent._timed_view)"},
     {"search", py_search, METH_VARARGS, "поиск плана (как цикл в CausalAgent.act)"},
     {nullptr, nullptr, 0, nullptr}};
 

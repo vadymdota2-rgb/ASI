@@ -493,21 +493,12 @@ class Passability:
         Это взаимная информация исхода и гипотезы: H(смесь) − среднее H(гипотез).
         Большая, когда правдоподобные гипотезы предсказывают разное."""
         c = self._ctx(when, ctx)
-        if _nat.plan is not None and self.forget == 1.0 and "tries" in c:
-            # всё на C++ (до бита то же, что ниже); модель и веса гипотез между учёбой
-            # не меняются — запоминаются
-            if self._short is None:
-                self._short = {}
-            if "all" not in self._short:
-                self._short["all"] = (_nat.plan.compile([(n, h["loss"], h["counts"]) for n, h in
-                                                       self.hyps.items()], self.no_data, self.plausible),
-                                      self._weights().tobytes())
-            model, wb = self._short["all"]
-            if model is not None:
-                g = _nat.plan.gain(model, wb, inv, c["t"], c["tries"], c["last"], c.get("counts"),
-                                   c.get("me"), 0, False)
-                if g is not None:
-                    return g
+        model = self.gain_model() if "tries" in c else None
+        if model is not None:                    # всё на C++ (до бита то же, что ниже)
+            g = _nat.plan.gain(model[0], model[1], inv, c["t"], c["tries"], c["last"], c.get("counts"),
+                               c.get("me"), 0, False)
+            if g is not None:
+                return g
         w = self._weights().tolist()
         mix = ent = 0.0
         for wi, h in zip(w, self.hyps):
@@ -579,6 +570,19 @@ class Passability:
             lim = min(h["loss"] for _, h in items) + self.no_data + self.plausible + 1e-9
             self._short[simple] = [(n, h) for n, h in items if h["loss"] <= lim]
         return self._short[simple]
+
+    def gain_model(self):
+        """Все гипотезы и их веса, скомпилированные для ожидаемых бит на C++ (модель,
+        байты весов), или None — тогда биты считаются на Python. Между учёбой не меняются."""
+        if _nat.plan is None or self.forget != 1.0:
+            return None
+        if self._short is None:
+            self._short = {}
+        if "all" not in self._short:
+            m = _nat.plan.compile([(n, h["loss"], h["counts"]) for n, h in self.hyps.items()],
+                                  self.no_data, self.plausible)
+            self._short["all"] = None if m is None else (m, self._weights().tobytes())
+        return self._short["all"]
 
     def fast(self):
         """Короткий список, скомпилированный в нативное ядро (asi/native), или None —
