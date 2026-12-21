@@ -19,6 +19,7 @@
 
 Любопытство: если правдоподобная гипотеза ещё не проверена в нынешней
 ситуации (например, «синяя дверь, когда в руках синий ключ»), это эксперимент.
+Любопытство ко времени (что посмотреть и что перепроверить снова) — revisit.py.
 Конституция — та же, что у агента v1.
 """
 
@@ -31,27 +32,14 @@ import numpy as np
 from .. import native as _nat
 from .constitution import Constitution
 from .formula import FEATURES, default_formula, evaluate_formula, formula_text
-from .grid import DIRS, EMPTY, STAY, WALL
+from .grid import DIRS, STAY
 from .hypotheses import COUNT, DECAY, MODS, NEVER, NO_DATA, PLAUSIBLE, WINDOWS, Passability, _h2
+from .revisit import Revisit
 
 # гипотезы — hypotheses.py, формула — formula.py; имена отсюда — для совместимости
 __all__ = ["CausalAgent", "Passability", "FEATURES", "default_formula", "evaluate_formula",
            "formula_text", "COUNT", "DECAY", "MODS", "NEVER", "NO_DATA", "PLAUSIBLE", "WINDOWS", "_h2"]
 
-
-
-RG_BINS = 16        # корзины «не видел g шагов»: 2–3, 4–7, 8–15, … (по степеням двойки)
-RG_MIN = 30         # меньше возвращений всего — опыта нет, остаётся догадка
-RG_PRIOR = 30       # вес догадки, в возвращениях
-RG_CALM = 200       # шагов после удивления, когда интерес — снова догадка
-
-
-def _rg_bin(g):
-    return min(RG_BINS - 1, int(g).bit_length() - 1)
-
-
-def _rg_mid(b):
-    return 1.5 * (1 << b)
 
 class CausalAgent:
     name = "агент v2"
@@ -61,7 +49,7 @@ class CausalAgent:
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, fit=False,
-                 regrow=False, constitution=True):
+                 regrow=False, retest=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -148,13 +136,9 @@ class CausalAgent:
         self.items = set()
         self.explore, self.experiment = explore, experiment
         self.discount, self.stale = discount, stale
-        # где вырастает новое (шаг 4.28): «давно не видел — интересно» было догадкой
-        # (интерес растёт линейно со временем, одинаково везде). Агент учит её из опыта:
-        # возвращаясь к клетке через g шагов, нашёл ли там что-то новое (еду, ключ…). Сколько раз —
-        # по корзинам g (1, 2–3, 4–7, …). Пока опыта мало, остаётся догадка
-        self.regrow = regrow
-        self.rg_n, self.rg_k = [0] * RG_BINS, [0] * RG_BINS
-        self.changed = -RG_CALM                  # когда мир в последний раз удивил
+        # любопытство ко времени (revisit.py): где появляется видимое (regrow, шаг 4.28)
+        # и где меняется скрытое (retest, шаг 4.29) — из опыта, а не по догадке
+        self.revisit = Revisit(stale, regrow, retest)
         self.constitution = constitution
         # формула решения: сумма слагаемых [коэффициент, [чувства]]; её может переписывать самоулучшение
         self.formula = formula if formula is not None else default_formula(explore, experiment)
@@ -248,36 +232,8 @@ class CausalAgent:
             unsure = unsure or nov > 0.2
         ig = real if self._need_info else 0.0
         if self._need_info:
-            ig += 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
+            ig += 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1)) + self.revisit.bits(t, inv, self.now)
         return mode, cost, pm, unsure, raw, ig
-
-    def _stale_curve(self):
-        """Интерес к клетке, не виденной g шагов (по корзинам g), 0..1: прежняя догадка
-        min(1, g/stale), перераспределённая опытом. Множитель корзины — доля возвращений
-        с чем-то новым в ней против средней доли по всем возвращениям: где после такого
-        перерыва не находилось ничего, интерес гаснет; где находилось чаще — растёт.
-        В среднем масштаб тот же (на него настроена формула решения). Чем больше
-        возвращений в корзине, тем больше веры опыту (RG_PRIOR возвращений — поровну).
-        Мир изменился (удивление у какой-то клетки) — опыт о прошлом мире не в счёт:
-        RG_CALM шагов снова догадка. Меняется и невидимое (какой ключ какую дверь
-        открывает), и интерес «давно не видел — проверь» помогает его заново открыть."""
-        guess = [min(1.0, _rg_mid(b) / self.stale) for b in range(RG_BINS)]
-        n_all, k_all = sum(self.rg_n), sum(self.rg_k)
-        if n_all < RG_MIN or k_all == 0 or self.now - self.changed < RG_CALM:
-            return guess
-        avg = k_all / n_all
-        return [min(1.0, g * (k / avg + RG_PRIOR) / (n + RG_PRIOR))
-                for g, n, k in zip(guess, self.rg_n, self.rg_k)]
-
-    def _stale_seen(self):
-        """«Когда видел» так, чтобы прежняя формула плана min(1, (now − seen)/stale) дала
-        выученный интерес: и C++-поиск, и Python-поиск получают одно и то же."""
-        curve = self._stale_curve()
-        out = {}
-        for p, s in self.seen.items():
-            g = self.now - s
-            out[p] = s if g < 2 else self.now - round(curve[_rg_bin(g)] * self.stale)
-        return out
 
     def act(self, obs):
         pos, inv0 = obs["pos"], obs["inventory"]
@@ -285,10 +241,8 @@ class CausalAgent:
         for p, t in obs["view"].items():
             t = 0 if t == 3 else t               # люди ходят: на карту не кладём
             old = self.map.get(p)
-            if self.regrow and old is not None and self.now - self.seen[p] >= 2:
-                b = _rg_bin(self.now - self.seen[p])
-                self.rg_n[b] += 1
-                self.rg_k[b] += t != old and t not in (EMPTY, WALL)   # появилось новое
+            if old is not None:
+                self.revisit.look(self.now - self.seen[p], old, t)
             if old != t:                         # сколько клеток каждого типа на карте
                 if old is not None:
                     self.count[old] -= 1
@@ -343,7 +297,7 @@ class CausalAgent:
             if self.probing:
                 need = max(need, min(3, len(trig)))
             self.slots = 3 if need >= 3 else 2
-        seen = self._stale_seen() if self.regrow else self.seen
+        seen = self.revisit.seen_for_plan(self.seen, self.now)
         if _nat.plan is not None:
             # тот же поиск на C++ (asi/native/plan.cpp); Python отвечает только на вопросы,
             # которые внутри шага не меняются, — по разу на каждый
@@ -356,7 +310,8 @@ class CausalAgent:
             def sview(t, inv):
                 pt, ig = self.pass_[t], 0.0
                 if self._need_info:
-                    ig = pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
+                    ig = (pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
+                          + self.revisit.bits(t, inv, self.now))
                 return (*pt.predict(inv), ig)
 
             def tview(t, inv, ds, ev, came):
@@ -368,7 +323,7 @@ class CausalAgent:
                                  bool(self.trail), bool(self.drop), self.drops[0] > self.drops[1],
                                  bool(self.grammar), bool(self.compose), self.max_wait, self.slots,
                                  COUNT, STAY, frozenset(trig), ptype, sview, tview, self._effect)
-            A = np.frombuffer(buf).reshape(-1, 14).copy()
+            A = np.frombuffer(buf).reshape(-1, 14)     # только для чтения: копия не нужна
         else:
             start = (pos, inv0, frozenset(), None)
             dist, first = {start: 0}, {start: None}
@@ -426,7 +381,8 @@ class CausalAgent:
                             if self._need_info:
                                 # о гипотезах (спор между ними) + о самом типе клетки: один опыт
                                 # над n прежними даёт ≈ ½·log2(1 + 1/(n+1)) бит о его вероятностях
-                                ig = pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
+                                ig = (pt.info_gain(inv) * pt.efficiency()
+                                      + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1)) + self.revisit.bits(t, inv, self.now))
                             cache[(t, inv)] = (*pt.predict(inv), ig)
                         pm, unsure, ig = cache[(t, inv)]
                     if t not in per_t:
@@ -535,14 +491,16 @@ class CausalAgent:
             self.gain[t][i] += 1
         for i in inv - ninv:
             self.lose[t][i] += 1
-        resets = self.pass_[t].resets
-        self.pass_[t].learn(inv, moved, ctx, planned=self.promise.pop(t, None))
-        if self.pass_[t].resets != resets:
+        pt = self.pass_[t]
+        resets, changes = pt.resets, pt.changes
+        pt.learn(inv, moved, ctx, planned=self.promise.pop(t, None))
+        self.revisit.attempt(t, inv, moved, self.now, pt.changes - changes)
+        if pt.resets != resets:
             # удивление стёрло знание: мир, видимо, изменился — новизна клетки как у новой
             # (этот опыт — первый после сброса). Иначе после сброса клетка «изучена» по 70
             # прошлым попыткам, две неудачи — и агент бросал её навсегда
             self.fresh[t] = 1
-            self.changed = self.now
+            self.revisit.changed = self.now
         if moved:
             self.last_on[t] = self.now
             if self.grammar:                     # счёт: ещё один раз «t» после прохода каждого типа

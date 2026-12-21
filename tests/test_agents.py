@@ -326,8 +326,10 @@ class TestAgents(unittest.TestCase):
         import json
         from pathlib import Path
         cfg = json.loads((Path(__file__).resolve().parents[1] / "asi/agents/improved.json").read_text())["config"]
-        cfg = dict(cfg, compose=True, doubt=0, commit=0.0,
-                   formula=[t for t in cfg["formula"] if "D" not in t[1]])  # отчаяние тоже открывает
+        # отчаяние тоже открывает; любопытство ко времени (regrow, retest) — тоже: с ним
+        # сейф открывается и без сомнения (179 еды), а здесь меряется само сомнение
+        cfg = dict(cfg, compose=True, doubt=0, commit=0.0, regrow=False, retest=False,
+                   formula=[t for t in cfg["formula"] if "D" not in t[1]])
         plain = live(CausalAgent(seed=13, **cfg), safe(13), 1500)
         a = CausalAgent(seed=13, **dict(cfg, doubt=4))
         r = live(a, safe(13), 1500)

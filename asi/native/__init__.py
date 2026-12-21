@@ -28,8 +28,9 @@ def build(quiet=True):
     cxx = os.environ.get("CXX", "g++")
     fd, tmp = tempfile.mkstemp(suffix=".so", dir=HERE)
     os.close(fd)
-    cmd = [cxx, "-O2", "-std=c++17", "-shared", "-fPIC", "-I", sysconfig.get_paths()["include"],
-           str(SRC), "-o", tmp]
+    # -ffp-contract=off: без слияния a*b+c в одну операцию — округления как в Python
+    cmd = [cxx, "-O2", "-std=c++17", "-ffp-contract=off", "-shared", "-fPIC",
+           "-I", sysconfig.get_paths()["include"], str(SRC), "-o", tmp]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as e:

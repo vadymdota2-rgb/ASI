@@ -9,6 +9,7 @@
 
 import copy
 import itertools
+import math
 from collections import defaultdict
 
 import numpy as np
@@ -29,8 +30,9 @@ VERIFY_WINDOW = 20              # сколько попыток новичок (
 
 
 def _h2(p):
-    p = np.clip(p, 1e-9, 1 - 1e-9)
-    return -(p * np.log2(p) + (1 - p) * np.log2(1 - p))
+    """Двоичная энтропия одного числа (как h2 в plan.cpp: тот же log2, тот же порядок)."""
+    p = min(max(p, 1e-9), 1 - 1e-9)
+    return -(p * math.log2(p) + (1 - p) * math.log2(1 - p))
 
 
 class Passability:
@@ -86,6 +88,9 @@ class Passability:
         # побеждает (опыт стирается), только если объясняет их на verify нат лучше;
         # иначе через VERIFY_WINDOW попыток он исчезает, а знание остаётся
         self.verify, self.rival = verify, None
+        # перемены (шаг 4.29): сколько раз новичок победил — перемена правил здесь
+        # подтвердилась (не первое знакомство, а знание, которое перестало быть верным)
+        self.changes = 0
         # забывание со временем: опыт t шагов назад весит forget^t. Тогда старое знание
         # само становится неуверенным, и его хочется перепроверить (если мир изменился)
         self.forget, self.clock = forget, clock or (lambda: 0)
@@ -345,16 +350,22 @@ class Passability:
         r["n"] += 1
         new.learn(inv, moved, ctx)
         if r["old"] - r["new"] >= self.verify:
-            keep = {k: getattr(self, k) for k in ("surprise", "track_info", "resets",
-                                                  "expected_bits", "realized_bits")}
-            self.__dict__.update(new.__dict__)
-            self.__dict__.update(keep)
+            self._become(new)
             self.rival = None
-            self._short = None
+            self.changes += 1
             return True
         if r["n"] >= VERIFY_WINDOW:
             self.rival = None                    # ошибка прогноза, а не перемена
         return False
+
+    _KEEP = ("surprise", "track_info", "resets", "expected_bits", "realized_bits", "changes")
+
+    def _become(self, other):
+        """Занять место новичка, сохранив свои счётчики."""
+        keep = {k: getattr(self, k) for k in self._KEEP}
+        self.__dict__.update(other.__dict__)
+        self.__dict__.update(keep)
+        self._short = None
 
     def learn(self, inv, moved, ctx=None, planned=None):
         """planned — сколько бит обещал план, который привёл к этой попытке."""
@@ -482,31 +493,28 @@ class Passability:
         Это взаимная информация исхода и гипотезы: H(смесь) − среднее H(гипотез).
         Большая, когда правдоподобные гипотезы предсказывают разное."""
         c = self._ctx(when, ctx)
-        ps = None
         if _nat.plan is not None and self.forget == 1.0 and "tries" in c:
-            # вероятности всех гипотез — на C++ (до бита те же); веса гипотез между
-            # учёбой не меняются — запоминаются; дальше та же математика numpy
+            # всё на C++ (до бита то же, что ниже); модель и веса гипотез между учёбой
+            # не меняются — запоминаются
             if self._short is None:
                 self._short = {}
             if "all" not in self._short:
-                loss = np.array([h["loss"] for h in self.hyps.values()])
-                w = np.exp(-(loss - loss.min()))
-                w /= w.sum()
                 self._short["all"] = (_nat.plan.compile([(n, h["loss"], h["counts"]) for n, h in
-                                                       self.hyps.items()], self.no_data, self.plausible), w)
-            model, w = self._short["all"]
+                                                       self.hyps.items()], self.no_data, self.plausible),
+                                      self._weights().tobytes())
+            model, wb = self._short["all"]
             if model is not None:
-                buf = _nat.plan.probs(model, inv, c["t"], c["tries"], c["last"], c.get("counts"),
-                                    c.get("me"), 0, False)
-                if buf is not None:
-                    ps = np.frombuffer(buf)
-        if ps is None:
-            names = list(self.hyps)
-            loss = np.array([self.hyps[n]["loss"] for n in names])
-            w = np.exp(-(loss - loss.min()))
-            w /= w.sum()
-            ps = np.array([self._p(self.hyps[n], self._cond(n, inv, c)) for n in names])
-        return float(max(0.0, _h2(float(w @ ps)) - float(w @ _h2(ps))))
+                g = _nat.plan.gain(model, wb, inv, c["t"], c["tries"], c["last"], c.get("counts"),
+                                   c.get("me"), 0, False)
+                if g is not None:
+                    return g
+        w = self._weights().tolist()
+        mix = ent = 0.0
+        for wi, h in zip(w, self.hyps):
+            p = self._p(self.hyps[h], self._cond(h, inv, c))
+            mix += wi * p
+            ent += wi * _h2(p)
+        return max(0.0, _h2(mix) - ent)
 
     def _recompose(self, top=5, keep=30):
         """Собрать пары «A и B» из лучших простых гипотез; лишние пары — забыть."""

@@ -13,6 +13,7 @@
 #include <Python.h>
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <array>
 #include <deque>
@@ -405,18 +406,50 @@ PyObject *py_predict(PyObject *, PyObject *args) {
     return Py_BuildValue("(dO)", p, u ? Py_True : Py_False);
 }
 
-// probs(модель, inv, t, tries, last, counts, me, 0, 0) -> байты: вероятность пройти по
-// каждой гипотезе (как _p(h, _cond(...)) в Passability.info_gain), или None
-PyObject *py_probs(PyObject *, PyObject *args) {
+// двоичная энтропия, как _h2 в hypotheses.py (тот же libm log2, тот же порядок)
+inline double h2(double p) {
+    p = std::min(std::max(p, 1e-9), 1 - 1e-9);
+    return -(p * std::log2(p) + (1 - p) * std::log2(1 - p));
+}
+
+// gain(модель, веса, inv, t, tries, last, counts, me, 0, 0) -> биты: взаимная информация
+// исхода попытки и гипотезы, H(смесь) − Σ w·H(p) (как Passability.info_gain), или None.
+// веса — байты float64 по гипотезе, в том же порядке, что и в compile
+PyObject *py_gain(PyObject *, PyObject *args) {
+    Py_ssize_t n = PyTuple_GET_SIZE(args);
+    if (n != 10) {
+        PyErr_SetString(PyExc_TypeError, "gain: 10 аргументов");
+        return nullptr;
+    }
+    PyObject *wb = PyTuple_GET_ITEM(args, 1);
+    if (!PyBytes_Check(wb)) {
+        PyErr_SetString(PyExc_TypeError, "gain: веса — bytes");
+        return nullptr;
+    }
+    PyObject *rest = PyTuple_New(9);
+    if (!rest) return nullptr;
+    for (Py_ssize_t i = 0, j = 0; i < 10; ++i) {
+        if (i == 1) continue;
+        PyObject *a = PyTuple_GET_ITEM(args, i);
+        Py_INCREF(a);
+        PyTuple_SET_ITEM(rest, j++, a);
+    }
     Model *m;
     Ctx c;
     long long extra;
     int skip;
     KV last, counts;
-    int ok = parse_ctx(args, &m, &c, &last, &counts, &extra, &skip);
+    int ok = parse_ctx(rest, &m, &c, &last, &counts, &extra, &skip);
+    Py_DECREF(rest);           // inv живёт в args: c.inv остаётся годным
     if (ok <= 0) return ok ? fail() : nullptr;
-    std::vector<double> out(m->hyps.size());
-    for (size_t i = 0; i < m->hyps.size(); ++i) {
+    size_t k = m->hyps.size();
+    if ((size_t)PyBytes_GET_SIZE(wb) != k * sizeof(double)) {
+        PyErr_SetString(PyExc_ValueError, "gain: весов не столько, сколько гипотез");
+        return nullptr;
+    }
+    const double *w = (const double *)PyBytes_AS_STRING(wb);
+    double mix = 0.0, ent = 0.0;
+    for (size_t i = 0; i < k; ++i) {
         const Hyp &h = m->hyps[i];
         uint64_t code;
         if (!eval(*m, h.root, c, &code)) return fail();
@@ -427,9 +460,12 @@ PyObject *py_probs(PyObject *, PyObject *args) {
             mv = it->second.first;
             nv = it->second.second;
         }
-        out[i] = ((double)mv + 0.5) / (double)(nv + 1);
+        double p = ((double)mv + 0.5) / (double)(nv + 1);
+        mix += w[i] * p;
+        ent += w[i] * h2(p);
     }
-    return PyBytes_FromStringAndSize((const char *)out.data(), (Py_ssize_t)(out.size() * sizeof(double)));
+    double g = h2(mix) - ent;
+    return PyFloat_FromDouble(g > 0.0 ? g : 0.0);
 }
 
 // scan(модель, inv, t0, n_t, last, counts, me, max_wait, skip) -> (режим, w, p, unsure)
@@ -486,13 +522,15 @@ struct State {
 long long pkey(long long x, long long y) { return (x + (1LL << 20)) * (1LL << 21) + (y + (1LL << 20)); }
 
 std::string skey(const State &s) {
-    // сразу нужного размера: рост по одному элементу съедал ~10% времени поиска
-    std::vector<long long> v;
-    v.reserve(5 + 2 * s.taken.size() + 3 * s.ev.size());
-    v.insert(v.end(), {s.x, s.y, (long long)s.inv, (long long)s.taken.size(), (long long)s.ev.size()});
-    for (auto &t : s.taken) { v.push_back(t.first); v.push_back(t.second); }
-    for (auto &e : s.ev) { v.push_back(e.x); v.push_back(e.age); v.push_back(e.k); }
-    return std::string((const char *)v.data(), v.size() * sizeof(long long));
+    // сразу в строку нужного размера: без промежуточного вектора (одно выделение памяти)
+    size_t n = 5 + 2 * s.taken.size() + 3 * s.ev.size();
+    std::string k(n * sizeof(long long), '\0');
+    long long *v = (long long *)&k[0];
+    *v++ = s.x; *v++ = s.y; *v++ = (long long)s.inv;
+    *v++ = (long long)s.taken.size(); *v++ = (long long)s.ev.size();
+    for (auto &t : s.taken) { *v++ = t.first; *v++ = t.second; }
+    for (auto &e : s.ev) { *v++ = e.x; *v++ = e.age; *v++ = e.k; }
+    return k;
 }
 
 struct PType { bool allowed, timed; double r, nov; };
@@ -784,7 +822,7 @@ PyObject *py_search(PyObject *, PyObject *args) {
                     di = S.diff.emplace(dk, std::make_pair(g, have ? lmin : -1)).first;
                 }
                 State ns;
-                ns.x = px; ns.y = py; ns.inv = ninv; ns.ev = nev;
+                ns.x = px; ns.y = py; ns.inv = ninv; ns.ev = std::move(nev);
                 ns.taken = s.taken;
                 if (di->second.first) {
                     long long k = 0;
@@ -799,10 +837,9 @@ PyObject *py_search(PyObject *, PyObject *args) {
                 }
                 auto se = S.seen.find(pk);
                 stale = std::min(1.0, (double)(now - (se == S.seen.end() ? 0 : se->second)) / stale_k);
-                std::string nk = skey(ns);
-                if (!index.count(nk) && ds < horizon && !(think && (long long)index.size() >= think)) {
-                    index[nk] = (int)states.size();
-                    states.push_back(ns);
+                if (ds < horizon && !(think && (long long)index.size() >= think)
+                    && index.emplace(skey(ns), (int)states.size()).second) {
+                    states.push_back(std::move(ns));
                     dist.push_back(d);
                     first.push_back((int)fa);
                     q.push_back((int)states.size() - 1);
@@ -819,7 +856,7 @@ PyMethodDef methods[] = {
     {"compile", py_compile, METH_VARARGS, "скомпилировать короткий список гипотез"},
     {"predict", py_predict, METH_VARARGS, "предсказание (как Passability.predict)"},
     {"scan", py_scan, METH_VARARGS, "ждать/толкать (как цикл в _timed_view)"},
-    {"probs", py_probs, METH_VARARGS, "вероятности всех гипотез (для info_gain)"},
+    {"gain", py_gain, METH_VARARGS, "биты от попытки (как Passability.info_gain)"},
     {"search", py_search, METH_VARARGS, "поиск плана (как цикл в CausalAgent.act)"},
     {nullptr, nullptr, 0, nullptr}};
 
