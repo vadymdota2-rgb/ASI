@@ -1,0 +1,765 @@
+// Быстрое ядро плана: «пройдёт ли дверь, если прийти через d ходов, подождать w
+// или толкнуть». Делает ровно то же, что Passability.predict и цикл ожидания в
+// CausalAgent._timed_view (asi/agents/causal.py), но на C++: там уходило ~65% времени.
+// Результат обязан совпадать с Python до бита (тест tests/test_native.py). Если значение
+// не влезает в код, scan/predict возвращают None — этот случай считается на Python.
+//
+// Гипотеза компилируется в дерево узлов; её исход («условие») кодируется числом:
+// атом — 15 бит (значение + смещение, «never» = 0), «И» — склейка кодов частей.
+// В Python «условие» — ключ словаря опыта; True == 1 там тоже один ключ, так что
+// кодирование bool как 0/1 сохраняет смысл. Всё, что не укладывается в эти рамки,
+// возвращает None — и агент работает на Python, как раньше.
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <algorithm>
+#include <climits>
+#include <cstdint>
+#include <cstring>
+#include <array>
+#include <deque>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+const long long NEVER = -1000000000LL;
+const int BITS = 15;
+const long long OFFSET = 1LL << 14;
+
+enum Op { NONE, ITEM, PHASE, SINCE, TRY, ORDER, AFTER, COUNT, PROG_DT, PROG_N, AND };
+
+struct Node {
+    int op = NONE;
+    PyObject *x = nullptr, *y = nullptr;   // типы клеток (ключи словарей), свои ссылки
+    bool x_me = false, y_me = false;       // "me" — тип самой двери
+    long long k = 0;                       // период, предел, модуль, окно
+    bool in_test = false, k_none = false;  // проверка («в окне» или «остаток»)
+    int left = -1, right = -1, width = 1;  // для «И»
+};
+
+struct Hyp {
+    int root;
+    bool is_tuple;
+    double loss;
+    std::vector<std::pair<uint64_t, std::pair<long long, long long>>> table;   // код -> (m, n)
+};
+
+struct Model {
+    std::vector<Node> nodes;
+    std::vector<Hyp> hyps;
+    double no_data, plausible;
+    ~Model() {
+        for (auto &n : nodes) {
+            Py_XDECREF(n.x);
+            Py_XDECREF(n.y);
+        }
+    }
+};
+
+bool atom_code(long long v, uint64_t *out) {
+    long long c = v + OFFSET + 1;
+    if (c < 1 || c >= (1LL << BITS)) return false;
+    *out = (uint64_t)c;
+    return true;
+}
+
+bool streq(PyObject *o, const char *s) {
+    return PyUnicode_Check(o) && PyUnicode_CompareWithASCIIString(o, s) == 0;
+}
+
+bool get_ll(PyObject *o, long long *v) {
+    if (!PyLong_Check(o)) return false;          // bool — подкласс int
+    int overflow = 0;
+    *v = PyLong_AsLongLongAndOverflow(o, &overflow);
+    return !overflow && !(*v == -1 && PyErr_Occurred());
+}
+
+// разбор имени гипотезы в узлы; -1 — не умею (тогда вся модель — на Python)
+int build(Model &m, PyObject *h) {
+    Node n;
+    if (h == Py_None) {
+        n.op = NONE;
+    } else if (PyLong_Check(h)) {
+        n.op = ITEM;
+        Py_INCREF(h);
+        n.x = h;
+    } else if (PyTuple_Check(h) && PyTuple_GET_SIZE(h) >= 2) {
+        PyObject *kind = PyTuple_GET_ITEM(h, 0);
+        Py_ssize_t sz = PyTuple_GET_SIZE(h);
+        auto ref = [](PyObject *o) { Py_INCREF(o); return o; };
+        if (streq(kind, "t") && sz == 2) {
+            n.op = PHASE;
+            if (!get_ll(PyTuple_GET_ITEM(h, 1), &n.k) || n.k <= 0) return -1;
+        } else if (streq(kind, "since") && sz == 3) {
+            n.op = SINCE;
+            n.x = ref(PyTuple_GET_ITEM(h, 1));
+            if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k)) return -1;
+        } else if (streq(kind, "try") && sz == 2) {
+            n.op = TRY;
+            if (!get_ll(PyTuple_GET_ITEM(h, 1), &n.k) || n.k <= 0) return -1;
+        } else if (streq(kind, "order") && sz == 2) {
+            n.op = ORDER;
+            n.x = ref(PyTuple_GET_ITEM(h, 1));
+        } else if (streq(kind, "after") && sz == 3) {
+            n.op = AFTER;
+            n.x = ref(PyTuple_GET_ITEM(h, 1));
+            n.y = ref(PyTuple_GET_ITEM(h, 2));
+        } else if (streq(kind, "count") && sz == 3) {
+            n.op = COUNT;
+            n.x = ref(PyTuple_GET_ITEM(h, 1));
+            if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k)) return -1;
+        } else if (streq(kind, "prog") && sz == 3) {
+            PyObject *e = PyTuple_GET_ITEM(h, 1), *test = PyTuple_GET_ITEM(h, 2);
+            if (!PyTuple_Check(e) || !PyTuple_Check(test) || PyTuple_GET_SIZE(test) != 2) return -1;
+            PyObject *tk = PyTuple_GET_ITEM(test, 0), *tv = PyTuple_GET_ITEM(test, 1);
+            if (streq(tk, "in")) {
+                n.in_test = true;
+                if (tv == Py_None) n.k_none = true;
+                else if (!get_ll(tv, &n.k)) return -1;
+            } else if (streq(tk, "mod")) {
+                if (!get_ll(tv, &n.k) || n.k <= 0) return -1;
+            } else {
+                return -1;
+            }
+            if (PyTuple_GET_SIZE(e) == 3 && streq(PyTuple_GET_ITEM(e, 0), "dt")) {
+                n.op = PROG_DT;
+                PyObject *a = PyTuple_GET_ITEM(e, 1), *b = PyTuple_GET_ITEM(e, 2);
+                n.x_me = streq(a, "me");
+                n.y_me = streq(b, "me");
+                n.x = ref(a);
+                n.y = ref(b);
+            } else if (PyTuple_GET_SIZE(e) == 2 && streq(PyTuple_GET_ITEM(e, 0), "n")) {
+                n.op = PROG_N;
+                n.x = ref(PyTuple_GET_ITEM(e, 1));
+            } else {
+                return -1;
+            }
+        } else if (streq(kind, "and") && sz == 3) {
+            int l = build(m, PyTuple_GET_ITEM(h, 1));
+            if (l < 0) return -1;
+            int r = build(m, PyTuple_GET_ITEM(h, 2));
+            if (r < 0) return -1;
+            n.op = AND;
+            n.left = l;
+            n.right = r;
+            n.width = m.nodes[l].width + m.nodes[r].width;
+            if (n.width > 4) return -1;
+        } else {
+            return -1;
+        }
+    } else {
+        return -1;
+    }
+    m.nodes.push_back(n);
+    return (int)m.nodes.size() - 1;
+}
+
+// ключ словаря опыта -> код (по форме гипотезы)
+bool key_code(const Model &m, int ni, PyObject *key, uint64_t *out) {
+    const Node &n = m.nodes[ni];
+    if (n.op == AND) {
+        if (!PyTuple_Check(key) || PyTuple_GET_SIZE(key) != 2) return false;
+        uint64_t a, b;
+        if (!key_code(m, n.left, PyTuple_GET_ITEM(key, 0), &a)) return false;
+        if (!key_code(m, n.right, PyTuple_GET_ITEM(key, 1), &b)) return false;
+        *out = (a << (BITS * m.nodes[n.right].width)) | b;
+        return true;
+    }
+    if (streq(key, "never")) {
+        *out = 0;
+        return true;
+    }
+    long long v;
+    if (!get_ll(key, &v)) return false;
+    return atom_code(v, out);
+}
+
+struct Ctx {
+    long long t, tries;
+    PyObject *inv, *last, *counts, *me;
+};
+
+// last.get(x, NEVER)
+bool lookup(PyObject *d, PyObject *x, long long dflt, long long *v) {
+    if (d == nullptr || d == Py_None) {
+        *v = dflt;
+        return true;
+    }
+    PyObject *o = PyDict_GetItemWithError(d, x);
+    if (o == nullptr) {
+        if (PyErr_Occurred()) return false;
+        *v = dflt;
+        return true;
+    }
+    return get_ll(o, v);
+}
+
+long long pymod(long long a, long long b) {
+    long long r = a % b;
+    return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;
+}
+
+// условие гипотезы в ситуации c -> код; false — не смог (ошибка/вне рамок)
+bool eval(const Model &m, int ni, const Ctx &c, uint64_t *out) {
+    const Node &n = m.nodes[ni];
+    long long v, a, b;
+    switch (n.op) {
+    case NONE:
+        return atom_code(0, out);
+    case ITEM: {
+        int r = PySet_Contains(c.inv, n.x);
+        if (r < 0) return false;
+        return atom_code(r, out);
+    }
+    case PHASE:
+        return atom_code(pymod(c.t, n.k), out);
+    case SINCE:
+        if (!lookup(c.last, n.x, NEVER, &a)) return false;
+        return atom_code(std::min(c.t - a, n.k), out);
+    case TRY:
+        return atom_code(pymod(c.tries, n.k), out);
+    case ORDER:
+        if (!lookup(c.last, n.x, NEVER, &a) || !lookup(c.last, c.me, NEVER, &b)) return false;
+        return atom_code(a > b, out);
+    case AFTER:
+        if (!lookup(c.last, n.x, NEVER, &a) || !lookup(c.last, n.y, NEVER, &b)) return false;
+        return atom_code(a > b, out);
+    case COUNT:
+        if (!lookup(c.counts, n.x, 0, &a)) return false;
+        return atom_code(std::min(a, n.k), out);
+    case PROG_DT:
+        if (!lookup(c.last, n.x_me ? c.me : n.x, NEVER, &a)) return false;
+        if (!lookup(c.last, n.y_me ? c.me : n.y, NEVER, &b)) return false;
+        if (a == NEVER || b == NEVER) {
+            *out = 0;                              // "never"
+            return true;
+        }
+        v = a - b;
+        if (n.in_test) return atom_code(0 < v && (n.k_none || v <= n.k), out);
+        return atom_code(pymod(v, n.k), out);
+    case PROG_N:
+        if (!lookup(c.counts, n.x, 0, &v)) return false;
+        if (n.in_test) return atom_code(0 < v && (n.k_none || v <= n.k), out);
+        return atom_code(pymod(v, n.k), out);
+    case AND: {
+        uint64_t l, r;
+        if (!eval(m, n.left, c, &l) || !eval(m, n.right, c, &r)) return false;
+        *out = (l << (BITS * m.nodes[n.right].width)) | r;
+        return true;
+    }
+    }
+    return false;
+}
+
+// Passability.predict(inv, ctx=c) по короткому списку: (p, unsure); false — ошибка
+bool predict(const Model &m, const Ctx &c, bool skip_tuples, double *p, bool *unsure) {
+    size_t H = m.hyps.size();
+    if (H == 0) return false;
+    std::vector<double> score(H);
+    std::vector<long long> mm(H), nn(H);
+    double best = 0;
+    size_t bi = 0;
+    for (size_t i = 0; i < H; ++i) {
+        const Hyp &h = m.hyps[i];
+        uint64_t code;
+        if (!eval(m, h.root, c, &code)) return false;
+        auto it = std::lower_bound(h.table.begin(), h.table.end(),
+                                   std::make_pair(code, std::make_pair(LLONG_MIN, LLONG_MIN)));
+        long long mv = 0, nv = 0;
+        if (it != h.table.end() && it->first == code) {
+            mv = it->second.first;
+            nv = it->second.second;
+        }
+        mm[i] = mv;
+        nn[i] = nv;
+        score[i] = h.loss + (nv == 0 ? m.no_data : 0.0);
+        if (i == 0 || score[i] < best) {           // min: первый из равных
+            best = score[i];
+            bi = i;
+        }
+    }
+    bool u = false;
+    for (size_t i = 0; i < H && !u; ++i) {
+        if (skip_tuples && m.hyps[i].is_tuple) continue;
+        if (nn[i] < 2 && score[i] - best < m.plausible) u = true;
+    }
+    *p = ((double)mm[bi] + 0.5) / (double)(nn[bi] + 1);
+    *unsure = u;
+    return true;
+}
+
+void free_model(PyObject *cap) {
+    delete (Model *)PyCapsule_GetPointer(cap, "asi.plan");
+}
+
+// compile([(имя, потери, словарь опыта), ...], no_data, plausible) -> модель или None
+PyObject *py_compile(PyObject *, PyObject *args) {
+    PyObject *lst;
+    double no_data, plausible;
+    if (!PyArg_ParseTuple(args, "Odd", &lst, &no_data, &plausible)) return nullptr;
+    PyObject *seq = PySequence_Fast(lst, "нужен список");
+    if (!seq) return nullptr;
+    Model *m = new Model();
+    m->no_data = no_data;
+    m->plausible = plausible;
+    bool ok = true;
+    Py_ssize_t N = PySequence_Fast_GET_SIZE(seq);
+    for (Py_ssize_t i = 0; i < N && ok; ++i) {
+        PyObject *it = PySequence_Fast_GET_ITEM(seq, i);
+        if (!PyTuple_Check(it) || PyTuple_GET_SIZE(it) != 3) { ok = false; break; }
+        PyObject *name = PyTuple_GET_ITEM(it, 0), *counts = PyTuple_GET_ITEM(it, 2);
+        Hyp h;
+        h.root = build(*m, name);
+        h.is_tuple = PyTuple_Check(name);
+        h.loss = PyFloat_AsDouble(PyTuple_GET_ITEM(it, 1));
+        if (h.root < 0 || PyErr_Occurred() || !PyDict_Check(counts)) { ok = false; break; }
+        PyObject *key, *val;
+        Py_ssize_t pos = 0;
+        while (PyDict_Next(counts, &pos, &key, &val)) {
+            uint64_t code;
+            long long mv, nv;
+            if (!key_code(*m, h.root, key, &code) || !PyList_Check(val) || PyList_GET_SIZE(val) < 2
+                || !get_ll(PyList_GET_ITEM(val, 0), &mv) || !get_ll(PyList_GET_ITEM(val, 1), &nv)) {
+                ok = false;
+                break;
+            }
+            h.table.push_back({code, {mv, nv}});
+        }
+        std::sort(h.table.begin(), h.table.end());
+        for (size_t j = 1; j < h.table.size() && ok; ++j)
+            if (h.table[j].first == h.table[j - 1].first) ok = false;   // два ключа — один код
+        m->hyps.push_back(std::move(h));
+    }
+    Py_DECREF(seq);
+    PyErr_Clear();
+    if (!ok || m->hyps.empty()) {
+        delete m;
+        Py_RETURN_NONE;
+    }
+    return PyCapsule_New(m, "asi.plan", free_model);
+}
+
+bool parse_ctx(PyObject *args, Model **m, Ctx *c, long long *extra, int *skip) {
+    PyObject *cap;
+    if (!PyArg_ParseTuple(args, "OOLLOOOLp", &cap, &c->inv, &c->t, &c->tries, &c->last, &c->counts,
+                          &c->me, extra, skip))
+        return false;
+    *m = (Model *)PyCapsule_GetPointer(cap, "asi.plan");
+    if (!*m) return false;
+    if (!PyAnySet_Check(c->inv) || !PyDict_Check(c->last)
+        || !(c->counts == Py_None || PyDict_Check(c->counts))) {
+        PyErr_SetString(PyExc_TypeError, "inv — множество, last/counts — словари");
+        return false;
+    }
+    return true;
+}
+
+// ошибка Python — исключение; просто «вне рамок» (значение не влезло в код) — None,
+// и вызывающий считает этот случай на Python
+PyObject *fail() {
+    if (PyErr_Occurred()) return nullptr;
+    Py_RETURN_NONE;
+}
+
+// predict(модель, inv, t, tries, last, counts, me, 0, skip) -> (p, unsure)
+PyObject *py_predict(PyObject *, PyObject *args) {
+    Model *m;
+    Ctx c;
+    long long extra;
+    int skip;
+    if (!parse_ctx(args, &m, &c, &extra, &skip)) return nullptr;
+    double p;
+    bool u;
+    if (!predict(*m, c, skip, &p, &u)) return fail();
+    return Py_BuildValue("(dO)", p, u ? Py_True : Py_False);
+}
+
+// scan(модель, inv, t0, n_t, last, counts, me, max_wait, skip) -> (режим, w, p, unsure)
+// режим: 0 — сразу, 1 — подождать w, 2 — толкнуть w раз (как в _timed_view)
+PyObject *py_scan(PyObject *, PyObject *args) {
+    Model *m;
+    Ctx base;
+    long long max_wait;
+    int skip;
+    if (!parse_ctx(args, &m, &base, &max_wait, &skip)) return nullptr;
+    long long n_t = base.tries;
+    int mode = 0;
+    long long cost = 0;
+    double p;
+    bool u;
+    for (long long w = 0; w <= max_wait; ++w) {
+        Ctx c = base;
+        c.t = base.t + w;
+        c.tries = n_t;
+        if (!predict(*m, c, skip, &p, &u)) return fail();
+        if (p > 0.5) { mode = 1; cost = w; break; }
+        if (1 <= w && w <= 3 && n_t) {
+            c.tries = n_t + w;
+            if (!predict(*m, c, skip, &p, &u)) return fail();
+            if (p > 0.5) { mode = 2; cost = w; break; }
+        }
+    }
+    Ctx c = base;
+    c.t = base.t + cost;
+    c.tries = n_t + (mode == 2 ? cost : 0);
+    if (!predict(*m, c, skip, &p, &u)) return fail();
+    return Py_BuildValue("(iLdO)", mode, cost, p, u ? Py_True : Py_False);
+}
+
+
+// ---------------------------------------------------------------------------
+// Поиск плана (цикл в ширину из CausalAgent.act): то же самое на C++. Состояние —
+// (клетка, что в руках, что изменено в клетках по пути, события в плане). Ответы,
+// которые внутри шага не меняются (можно ли сюда, вид двери во времени, предсказание
+// простой клетки, что будет в руках), спрашиваются у Python один раз и запоминаются —
+// в том же порядке, что и в Python-версии (это важно: так же создаются модели клеток).
+
+struct Ev { long long x, age, k; };
+
+struct State {
+    long long x, y;
+    int inv;
+    std::vector<std::pair<long long, long long>> taken;   // клетка -> что в ней теперь
+    std::vector<Ev> ev;
+};
+
+long long pkey(long long x, long long y) { return (x + (1LL << 20)) * (1LL << 21) + (y + (1LL << 20)); }
+
+std::string skey(const State &s) {
+    std::vector<long long> v = {s.x, s.y, s.inv, (long long)s.taken.size(), (long long)s.ev.size()};
+    for (auto &t : s.taken) { v.push_back(t.first); v.push_back(t.second); }
+    for (auto &e : s.ev) { v.push_back(e.x); v.push_back(e.age); v.push_back(e.k); }
+    return std::string((const char *)v.data(), v.size() * sizeof(long long));
+}
+
+struct PType { bool allowed, timed; double r, nov; };
+
+struct Search {
+    PyObject *ptype_cb, *sview_cb, *tview_cb, *effect_cb;
+    std::unordered_map<long long, long long> grid;     // клетка -> тип (нет ключа — неизвестно)
+    std::unordered_map<long long, double> mrew;        // награда клетки (доля от лучшей)
+    std::unordered_map<long long, long long> seen;
+    std::vector<PyObject *> invs;                      // что в руках: свои ссылки
+    PyObject *inv_ids = nullptr;                       // frozenset -> номер
+    std::unordered_map<long long, PType> ptypes;
+    std::unordered_map<long long, std::array<double, 3>> scache;              // (t, inv)
+    std::unordered_map<std::string, std::array<double, 6>> tcache;
+    std::unordered_map<long long, int> ecache;                                // (t, inv) -> inv
+    std::unordered_map<long long, std::pair<bool, long long>> diff;           // (inv, ninv)
+    ~Search() {
+        for (auto o : invs) Py_DECREF(o);
+        Py_XDECREF(inv_ids);
+    }
+    int intern(PyObject *inv) {
+        PyObject *id = PyDict_GetItemWithError(inv_ids, inv);
+        if (id) return (int)PyLong_AsLong(id);
+        if (PyErr_Occurred()) return -1;
+        PyObject *n = PyLong_FromSsize_t((Py_ssize_t)invs.size());
+        if (!n || PyDict_SetItem(inv_ids, inv, n) < 0) { Py_XDECREF(n); return -1; }
+        Py_DECREF(n);
+        Py_INCREF(inv);
+        invs.push_back(inv);
+        return (int)invs.size() - 1;
+    }
+};
+
+bool fill_grid(PyObject *d, std::unordered_map<long long, long long> &g, bool none_ok) {
+    PyObject *k, *v;
+    Py_ssize_t pos = 0;
+    while (PyDict_Next(d, &pos, &k, &v)) {
+        long long x, y, t;
+        if (!PyTuple_Check(k) || PyTuple_GET_SIZE(k) != 2 || !get_ll(PyTuple_GET_ITEM(k, 0), &x)
+            || !get_ll(PyTuple_GET_ITEM(k, 1), &y))
+            return false;
+        if (v == Py_None && none_ok) continue;
+        if (!get_ll(v, &t)) return false;
+        g[pkey(x, y)] = t;
+    }
+    return true;
+}
+
+PyObject *ev_tuple(const std::vector<Ev> &ev, bool grammar) {
+    if (ev.empty()) Py_RETURN_NONE;
+    if (!grammar) return Py_BuildValue("(LL)", ev[0].x, ev[0].age);
+    PyObject *t = PyTuple_New((Py_ssize_t)ev.size());
+    if (!t) return nullptr;
+    for (size_t i = 0; i < ev.size(); ++i) {
+        PyObject *e = Py_BuildValue("(LLL)", ev[i].x, ev[i].age, ev[i].k);
+        if (!e) { Py_DECREF(t); return nullptr; }
+        PyTuple_SET_ITEM(t, (Py_ssize_t)i, e);
+    }
+    return t;
+}
+
+bool get_d(PyObject *o, double *v) {
+    *v = PyFloat_AsDouble(o);
+    return !(*v == -1.0 && PyErr_Occurred());
+}
+
+// search(x, y, inv, view, map, reward_at, top, seen, now, stale, horizon, think, trail, drop,
+//        drop_here, grammar, compose, max_wait, slots, count, stay, trig,
+//        ptype, sview, tview, effect) -> байты кандидатов (по 14 чисел double)
+PyObject *py_search(PyObject *, PyObject *args) {
+    long long x0, y0, top, now, horizon, think, max_wait, slots, count_max, stay;
+    double stale_k;
+    int trail, drop, drop_here, grammar, compose;
+    PyObject *inv0, *view, *mp, *rat, *seen, *trig;
+    Search S;
+    if (!PyArg_ParseTuple(args, "LLOOOOLOLdLLpppppLLLLOOOOO", &x0, &y0, &inv0, &view, &mp, &rat, &top,
+                          &seen, &now, &stale_k, &horizon, &think, &trail, &drop, &drop_here, &grammar,
+                          &compose, &max_wait, &slots, &count_max, &stay, &trig, &S.ptype_cb,
+                          &S.sview_cb, &S.tview_cb, &S.effect_cb))
+        return nullptr;
+    if (!PyDict_Check(view) || !PyDict_Check(mp) || !PyDict_Check(rat) || !PyDict_Check(seen)
+        || !PyAnySet_Check(trig) || !PyAnySet_Check(inv0)) {
+        PyErr_SetString(PyExc_TypeError, "search: неверные типы");
+        return nullptr;
+    }
+    S.inv_ids = PyDict_New();
+    if (!S.inv_ids) return nullptr;
+    // view.get(p, map.get(p)): сначала карта, потом то, что вижу сейчас
+    if (!fill_grid(mp, S.grid, true) || !fill_grid(view, S.grid, true)) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "search: клетки");
+        return nullptr;
+    }
+    {
+        std::unordered_map<long long, long long> r;
+        if (!fill_grid(rat, r, false) || !fill_grid(seen, S.seen, false)) {
+            if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "search: память мест");
+            return nullptr;
+        }
+        for (auto &kv : r) S.mrew[kv.first] = top ? (double)kv.second / (double)top : 0.0;
+    }
+    std::vector<long long> trig_v;
+    {
+        PyObject *it = PyObject_GetIter(trig), *o;
+        if (!it) return nullptr;
+        while ((o = PyIter_Next(it))) {
+            long long v;
+            bool ok = get_ll(o, &v);
+            Py_DECREF(o);
+            if (!ok) { Py_DECREF(it); PyErr_SetString(PyExc_TypeError, "trig"); return nullptr; }
+            trig_v.push_back(v);
+        }
+        Py_DECREF(it);
+        if (PyErr_Occurred()) return nullptr;
+    }
+    auto in_trig = [&](long long t) { return std::find(trig_v.begin(), trig_v.end(), t) != trig_v.end(); };
+
+    std::vector<State> states;
+    std::vector<long long> dist;
+    std::vector<int> first;                        // -1 — ещё ни одного шага
+    std::unordered_map<std::string, int> index;
+    std::deque<int> q;
+    std::vector<double> cand;
+    auto add_cand = [&](std::initializer_list<double> v) { cand.insert(cand.end(), v); };
+
+    State st;
+    st.x = x0; st.y = y0;
+    st.inv = S.intern(inv0);
+    if (st.inv < 0) return nullptr;
+    index[skey(st)] = 0;
+    states.push_back(st); dist.push_back(0); first.push_back(-1);
+    q.push_back(0);
+    const int DX[4] = {-1, 1, 0, 0}, DY[4] = {0, 0, -1, 1};
+
+    while (!q.empty()) {
+        int si = q.front();
+        q.pop_front();
+        const State s = states[si];               // копия: states растёт
+        long long ds = dist[si];
+        int fs = first[si];
+        auto type_at = [&](long long px, long long py, long long *t) -> bool {
+            long long k = pkey(px, py);
+            for (auto &tk : s.taken)
+                if (tk.first == k) { *t = tk.second; return true; }
+            auto g = S.grid.find(k);
+            if (g == S.grid.end()) return false;
+            *t = g->second;
+            return true;
+        };
+        bool has_came = false;
+        long long came = 0;
+        if (trail && ds > 0) has_came = type_at(s.x, s.y, &came);
+        for (int a = 0; a < 4; ++a) {
+            long long px = s.x + DX[a], py = s.y + DY[a];
+            long long fa = fs < 0 ? a : fs;
+            long long d = ds + 1;
+            long long pk = pkey(px, py);
+            auto mi = S.mrew.find(pk);
+            double m = mi == S.mrew.end() ? 0.0 : mi->second;
+            long long t;
+            if (!type_at(px, py, &t)) {
+                add_cand({(double)fa, (double)d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1.0, 0.0,
+                          (double)px, (double)py});
+                continue;
+            }
+            auto pi = S.ptypes.find(t);
+            if (pi == S.ptypes.end()) {
+                PyObject *r = PyObject_CallFunction(S.ptype_cb, "L", t);
+                if (!r) return nullptr;
+                PType pt{};
+                int ok = PyTuple_Check(r) && PyTuple_GET_SIZE(r) == 4;
+                if (ok) {
+                    pt.allowed = PyObject_IsTrue(PyTuple_GET_ITEM(r, 0));
+                    pt.timed = PyObject_IsTrue(PyTuple_GET_ITEM(r, 1));
+                    ok = get_d(PyTuple_GET_ITEM(r, 2), &pt.r) && get_d(PyTuple_GET_ITEM(r, 3), &pt.nov);
+                }
+                Py_DECREF(r);
+                if (!ok) { if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "ptype"); return nullptr; }
+                pi = S.ptypes.emplace(t, pt).first;
+            }
+            const PType &ptp = pi->second;
+            if (!ptp.allowed) continue;
+            double pm, unsure, ig, raw = 0.0;
+            if (ptp.timed) {
+                // ключ, как в Python: (t, inv, ds, ev, came) — клетка и taken в нём не участвуют
+                std::vector<long long> kv = {t, (long long)s.inv, ds, has_came ? 1 : 0, came,
+                                             (long long)s.ev.size()};
+                for (auto &e : s.ev) { kv.push_back(e.x); kv.push_back(e.age); kv.push_back(e.k); }
+                std::string key((const char *)kv.data(), kv.size() * sizeof(long long));
+                auto ti = S.tcache.find(key);
+                if (ti == S.tcache.end()) {
+                    PyObject *evo = ev_tuple(s.ev, grammar);
+                    if (!evo) return nullptr;
+                    PyObject *co = has_came ? PyLong_FromLongLong(came) : (Py_INCREF(Py_None), Py_None);
+                    PyObject *r = PyObject_CallFunction(S.tview_cb, "LOLOO", t, S.invs[s.inv], ds, evo, co);
+                    Py_DECREF(evo);
+                    Py_DECREF(co);
+                    if (!r) return nullptr;
+                    std::array<double, 6> v{};
+                    int ok = PyTuple_Check(r) && PyTuple_GET_SIZE(r) == 6;
+                    for (int i = 0; ok && i < 6; ++i) {
+                        PyObject *o = PyTuple_GET_ITEM(r, i);
+                        if (i == 3) v[i] = PyObject_IsTrue(o) ? 1.0 : 0.0;
+                        else ok = get_d(o, &v[i]);
+                    }
+                    Py_DECREF(r);
+                    if (!ok) { if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "tview"); return nullptr; }
+                    ti = S.tcache.emplace(key, v).first;
+                }
+                const auto &v = ti->second;        // режим, цена, p, unsure, raw, ig
+                long long cost = (long long)v[1];
+                pm = v[2]; unsure = v[3]; raw = v[4]; ig = v[5];
+                if (cost) {
+                    d += cost;
+                    if (fs < 0) fa = (v[0] == 1.0) ? stay : a;
+                }
+            } else {
+                long long ck = t * 1000003LL + s.inv;
+                auto ci = S.scache.find(ck);
+                if (ci == S.scache.end()) {
+                    PyObject *r = PyObject_CallFunction(S.sview_cb, "LO", t, S.invs[s.inv]);
+                    if (!r) return nullptr;
+                    std::array<double, 3> v{};
+                    int ok = PyTuple_Check(r) && PyTuple_GET_SIZE(r) == 3;
+                    if (ok) {
+                        ok = get_d(PyTuple_GET_ITEM(r, 0), &v[0]) && get_d(PyTuple_GET_ITEM(r, 2), &v[2]);
+                        v[1] = PyObject_IsTrue(PyTuple_GET_ITEM(r, 1)) ? 1.0 : 0.0;
+                    }
+                    Py_DECREF(r);
+                    if (!ok) { if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "sview"); return nullptr; }
+                    ci = S.scache.emplace(ck, v).first;
+                }
+                pm = ci->second[0]; unsure = ci->second[1]; ig = ci->second[2];
+            }
+            double stale = 0.0;
+            if (pm > 0.5) {
+                long long ek = t * 1000003LL + s.inv;
+                auto ei = S.ecache.find(ek);
+                if (ei == S.ecache.end()) {
+                    PyObject *r = PyObject_CallFunction(S.effect_cb, "LO", t, S.invs[s.inv]);
+                    if (!r) return nullptr;
+                    int id = PyAnySet_Check(r) ? S.intern(r) : -1;
+                    Py_DECREF(r);
+                    if (id < 0) { if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "effect"); return nullptr; }
+                    ei = S.ecache.emplace(ek, id).first;
+                }
+                int ninv = ei->second;
+                std::vector<Ev> nev;
+                if (grammar) {
+                    long long again = 0;
+                    bool tt = in_trig(t);
+                    for (auto &e : s.ev) {
+                        if (e.x == t && tt) { again = e.k; continue; }
+                        if (e.age + d - ds <= max_wait) nev.push_back({e.x, e.age + d - ds, e.k});
+                        else if (compose) nev.push_back({e.x, max_wait + 1, e.k});
+                    }
+                    if (tt) nev.insert(nev.begin(), Ev{t, 0, std::min(count_max, again + 1)});
+                    if ((long long)nev.size() > slots) nev.resize((size_t)slots);
+                } else if (in_trig(t)) {
+                    nev.push_back({t, 0, 0});
+                } else if (!s.ev.empty() && s.ev[0].age + d - ds <= max_wait) {
+                    nev.push_back({s.ev[0].x, s.ev[0].age + d - ds, 0});
+                } else if (!s.ev.empty() && compose) {
+                    nev.push_back({s.ev[0].x, max_wait + 1, 0});
+                }
+                // что изменилось в руках: (появилось новое?, наименьшее ушедшее)
+                long long dk = (long long)s.inv * 1000003LL + ninv;
+                auto di = S.diff.find(dk);
+                if (di == S.diff.end()) {
+                    PyObject *gain = PyNumber_Subtract(S.invs[ninv], S.invs[s.inv]);
+                    PyObject *lost = gain ? PyNumber_Subtract(S.invs[s.inv], S.invs[ninv]) : nullptr;
+                    if (!lost) { Py_XDECREF(gain); return nullptr; }
+                    bool g = PySet_GET_SIZE(gain) > 0;
+                    long long lmin = 0;
+                    bool have = false;
+                    PyObject *it = PyObject_GetIter(lost), *o;
+                    while (it && (o = PyIter_Next(it))) {
+                        long long v;
+                        bool ok = get_ll(o, &v);
+                        Py_DECREF(o);
+                        if (!ok) { Py_DECREF(it); Py_DECREF(gain); Py_DECREF(lost); PyErr_SetString(PyExc_TypeError, "inv"); return nullptr; }
+                        if (!have || v < lmin) { lmin = v; have = true; }
+                    }
+                    Py_XDECREF(it);
+                    Py_DECREF(gain);
+                    Py_DECREF(lost);
+                    if (PyErr_Occurred()) return nullptr;
+                    di = S.diff.emplace(dk, std::make_pair(g, have ? lmin : -1)).first;
+                }
+                State ns;
+                ns.x = px; ns.y = py; ns.inv = ninv; ns.ev = nev;
+                ns.taken = s.taken;
+                if (di->second.first) {
+                    long long k = 0;
+                    if (drop && di->second.second >= 0 && drop_here) k = di->second.second;
+                    bool found = false;
+                    for (auto &tk : ns.taken)
+                        if (tk.first == pk) { if (drop) tk.second = k; found = true; }
+                    if (!found) {
+                        ns.taken.push_back({pk, drop ? k : 0});
+                        std::sort(ns.taken.begin(), ns.taken.end());
+                    }
+                }
+                auto se = S.seen.find(pk);
+                stale = std::min(1.0, (double)(now - (se == S.seen.end() ? 0 : se->second)) / stale_k);
+                std::string nk = skey(ns);
+                if (!index.count(nk) && ds < horizon && !(think && (long long)index.size() >= think)) {
+                    index[nk] = (int)states.size();
+                    states.push_back(ns);
+                    dist.push_back(d);
+                    first.push_back((int)fa);
+                    q.push_back((int)states.size() - 1);
+                }
+            }
+            add_cand({(double)fa, (double)d, ptp.r, unsure, 0.0, stale, m, ig, ptp.nov, pm, (double)t, raw,
+                      (double)px, (double)py});
+        }
+    }
+    return PyBytes_FromStringAndSize((const char *)cand.data(), (Py_ssize_t)(cand.size() * sizeof(double)));
+}
+
+PyMethodDef methods[] = {
+    {"compile", py_compile, METH_VARARGS, "скомпилировать короткий список гипотез"},
+    {"predict", py_predict, METH_VARARGS, "предсказание (как Passability.predict)"},
+    {"scan", py_scan, METH_VARARGS, "ждать/толкать (как цикл в _timed_view)"},
+    {"search", py_search, METH_VARARGS, "поиск плана (как цикл в CausalAgent.act)"},
+    {nullptr, nullptr, 0, nullptr}};
+
+PyModuleDef module = {PyModuleDef_HEAD_INIT, "_plan", "Быстрое ядро плана", -1, methods};
+
+}  // namespace
+
+PyMODINIT_FUNC PyInit__plan(void) { return PyModule_Create(&module); }

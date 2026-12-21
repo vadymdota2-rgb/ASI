@@ -28,6 +28,7 @@ from collections import Counter, defaultdict, deque
 import math
 import numpy as np
 
+from ..native import plan as _native
 from .constitution import Constitution
 from .envs import DIRS, STAY
 
@@ -498,6 +499,17 @@ class Passability:
             self._short[simple] = [(n, h) for n, h in items if h["loss"] <= lim]
         return self._short[simple]
 
+    def fast(self):
+        """Короткий список, скомпилированный в нативное ядро (asi/native), или None —
+        тогда предсказание считается на Python. Пересобирается вместе с коротким списком."""
+        if _native is None or self.forget != 1.0:
+            return None
+        items = self._shortlist(False)
+        if "fast" not in self._short:
+            self._short["fast"] = _native.compile([(n, h["loss"], h["counts"]) for n, h in items],
+                                                  self.no_data, self.plausible)
+        return self._short["fast"]
+
     def predict(self, inv, when=None, ctx=None, simple=False):
         """(вероятность пройти, нужно ли проверить — правдоподобная гипотеза без опыта).
         when / ctx — в какой момент и в какой ситуации будет попытка (для гипотез о времени)."""
@@ -718,16 +730,25 @@ class CausalAgent:
             p = pt.mixture(inv, c, self.mix) if self.mix else pt.predict(inv, ctx=c)[0]
             return max(p, pt.optimistic(inv, c, self.optimism)) if self.optimism else p
 
-        mode, cost = None, 0
-        for w in range(self.max_wait + 1):
-            if opens(ctx_at(w, 0)) > 0.5:
-                mode, cost = "wait", w
-                break
-            if 1 <= w <= 3 and self.n[t] and opens(ctx_at(w, w)) > 0.5:
-                mode, cost = "push", w
-                break
-        ctx = ctx_at(cost, cost if mode == "push" else 0)
-        pm, unsure = pt.predict(inv, ctx=ctx)
+        fast = None if (self.mix or self.optimism) else pt.fast()
+        if fast is not None:                     # то же самое на C++ (asi/native/plan.cpp)
+            fast = _native.scan(fast, inv, self.now + d - 1, self.n[t], last, counts,
+                                t, self.max_wait, pt.clean and not pt.timed)
+        if fast is not None:
+            code, cost, pm, unsure = fast
+            mode = (None, "wait", "push")[code]
+            ctx = ctx_at(cost, cost if mode == "push" else 0)
+        else:
+            mode, cost = None, 0
+            for w in range(self.max_wait + 1):
+                if opens(ctx_at(w, 0)) > 0.5:
+                    mode, cost = "wait", w
+                    break
+                if 1 <= w <= 3 and self.n[t] and opens(ctx_at(w, w)) > 0.5:
+                    mode, cost = "push", w
+                    break
+            ctx = ctx_at(cost, cost if mode == "push" else 0)
+            pm, unsure = pt.predict(inv, ctx=ctx)
         if self.optimism or self.mix:
             pm = opens(ctx)
         # гипотез-программ много, и среди них всегда есть непроверенная «здесь
@@ -807,113 +828,139 @@ class CausalAgent:
             if self.probing:
                 need = max(need, min(3, len(trig)))
             self.slots = 3 if need >= 3 else 2
-        start = (pos, inv0, frozenset(), None)
-        dist, first = {start: 0}, {start: None}
-        q = deque([start])
-        cand = []                                 # (действие, расстояние, R, U, F, S, M, I, N, P)
-        cache, tcache = {}, {}
-        allowed, effect = {}, {}                 # внутри шага ответы не меняются: запомнить
-        per_t = {}                               # (R, N) клетки типа t в этом шаге
-        view, mp, rat, seen = obs["view"], self.map, self.reward_at, self.seen
-        while q:
-            c, inv, taken, ev = s = q.popleft()
-            left = dict(taken) if self.drop else None   # клетка плана -> что в ней теперь
-            ds, fs = dist[s], first[s]
-            came = None                            # с какой клетки попытка (для trail)
-            if self.trail and ds > 0:
-                if left is not None:
-                    came = left[c] if c in left else view.get(c, mp.get(c))
-                else:
-                    came = 0 if c in taken else view.get(c, mp.get(c))
-            for a, (dx, dy) in enumerate(DIRS[:4]):
-                p = (c[0] + dx, c[1] + dy)
-                fa = a if fs is None else fs
-                d = ds + 1
-                m = rat[p] / top if top and p in rat else 0.0
-                if left is not None:
-                    t = left[p] if p in left else view.get(p, mp.get(p))
-                else:
-                    t = 0 if p in taken else view.get(p, mp.get(p))
-                if t is None:
-                    cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1, 0.0, p[0], p[1]))
-                    continue
-                if t not in allowed:
-                    allowed[t] = self._allowed(t)
-                if not allowed[t]:
-                    continue
-                pt = self.pass_[t]
-                raw = 0.0
-                if pt.timed:
-                    # модель мира во времени: попытка будет через d−1 ход. Если к тому
-                    # моменту, по модели, закрыто — можно подождать (w ходов) или толкнуть
-                    # (b неудачных попыток: если дверь считает попытки). Это тоже план.
-                    # Ответ зависит только от (тип, что в руках, когда, событие в плане) —
-                    # внутри одного шага одинаковые вопросы запоминаются
-                    key = (t, inv, ds, ev, came)
-                    if key not in tcache:
-                        tcache[key] = self._timed_view(pt, t, inv, d, ds, ev, suspect, came)
-                    mode, cost, pm, unsure, raw, ig = tcache[key]
-                    if cost:
-                        d += cost
-                        if fs is None:
-                            fa = STAY if mode == "wait" else a
-                else:
-                    if (t, inv) not in cache:
-                        ig = 0.0
-                        if self._need_info:
-                            # о гипотезах (спор между ними) + о самом типе клетки: один опыт
-                            # над n прежними даёт ≈ ½·log2(1 + 1/(n+1)) бит о его вероятностях
-                            ig = pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
-                        cache[(t, inv)] = (*pt.predict(inv), ig)
-                    pm, unsure, ig = cache[(t, inv)]
-                if t not in per_t:
-                    nt = self.n[t]
-                    per_t[t] = (self.rew[t] / nt if nt else 0.0, 1.0 / math.sqrt(1 + self.fresh[t]))
-                r, nov = per_t[t]
-                stale = 0.0
-                if pm > 0.5:
-                    ek = (t, inv)
-                    if ek not in effect:
-                        effect[ek] = self._effect(t, inv)
-                    ninv = effect[ek]
-                    if self.grammar:
-                        old, again = [], 0
-                        for x, age, k in ev or ():
-                            if x == t and t in trig:
-                                again = k                # нажимаю снова: счёт растёт
-                                continue
-                            if age + d - ds <= self.max_wait:
-                                old.append((x, age + d - ds, k))
-                            elif self.compose:
-                                old.append((x, self.max_wait + 1, k))
-                        if t in trig:
-                            old.insert(0, (t, 0, min(COUNT, again + 1)))
-                        nev = tuple(old[:self.slots]) or None
-                    elif t in trig:
-                        nev = (t, 0)
-                    elif ev is not None and ev[1] + d - ds <= self.max_wait:
-                        nev = (ev[0], ev[1] + d - ds)
-                    elif ev is not None and self.compose:
-                        nev = (ev[0], self.max_wait + 1)   # «давно, но в этом плане» — для порядка событий
+        if _native is not None:
+            # тот же поиск на C++ (asi/native/plan.cpp); Python отвечает только на вопросы,
+            # которые внутри шага не меняются, — по разу на каждый
+            def ptype(t):
+                if not self._allowed(t):
+                    return False, False, 0.0, 0.0
+                pt, nt = self.pass_[t], self.n[t]
+                return True, pt.timed, self.rew[t] / nt if nt else 0.0, 1.0 / math.sqrt(1 + self.fresh[t])
+
+            def sview(t, inv):
+                pt, ig = self.pass_[t], 0.0
+                if self._need_info:
+                    ig = pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
+                return (*pt.predict(inv), ig)
+
+            def tview(t, inv, ds, ev, came):
+                mode, *rest = self._timed_view(self.pass_[t], t, inv, ds + 1, ds, ev, suspect, came)
+                return ({"wait": 1, "push": 2}.get(mode, 0), *rest)
+
+            buf = _native.search(pos[0], pos[1], inv0, obs["view"], self.map, self.reward_at, top,
+                                 self.seen, self.now, float(self.stale), self.horizon, self.think,
+                                 bool(self.trail), bool(self.drop), self.drops[0] > self.drops[1],
+                                 bool(self.grammar), bool(self.compose), self.max_wait, self.slots,
+                                 COUNT, STAY, frozenset(trig), ptype, sview, tview, self._effect)
+            A = np.frombuffer(buf).reshape(-1, 14).copy()
+        else:
+            start = (pos, inv0, frozenset(), None)
+            dist, first = {start: 0}, {start: None}
+            q = deque([start])
+            cand = []                                 # (действие, расстояние, R, U, F, S, M, I, N, P)
+            cache, tcache = {}, {}
+            allowed, effect = {}, {}                 # внутри шага ответы не меняются: запомнить
+            per_t = {}                               # (R, N) клетки типа t в этом шаге
+            view, mp, rat, seen = obs["view"], self.map, self.reward_at, self.seen
+            while q:
+                c, inv, taken, ev = s = q.popleft()
+                left = dict(taken) if self.drop else None   # клетка плана -> что в ней теперь
+                ds, fs = dist[s], first[s]
+                came = None                            # с какой клетки попытка (для trail)
+                if self.trail and ds > 0:
+                    if left is not None:
+                        came = left[c] if c in left else view.get(c, mp.get(c))
                     else:
-                        nev = None
-                    if not ninv - inv:
-                        nt = taken
-                    elif left is not None:
-                        lost = inv - ninv
-                        k = min(lost) if lost and self.drops[0] > self.drops[1] else 0
-                        nt = frozenset({**left, p: k}.items())
+                        came = 0 if c in taken else view.get(c, mp.get(c))
+                for a, (dx, dy) in enumerate(DIRS[:4]):
+                    p = (c[0] + dx, c[1] + dy)
+                    fa = a if fs is None else fs
+                    d = ds + 1
+                    m = rat[p] / top if top and p in rat else 0.0
+                    if left is not None:
+                        t = left[p] if p in left else view.get(p, mp.get(p))
                     else:
-                        nt = taken | {p}
-                    ns = (p, ninv, nt, nev)
-                    stale = min(1.0, (self.now - seen.get(p, 0)) / self.stale)
-                    if ns not in dist and ds < self.horizon and not (self.think and len(dist) >= self.think):
-                        dist[ns], first[ns] = d, fa
-                        q.append(ns)
-                cand.append((fa, d, r, float(unsure), 0.0, stale, m, ig,
-                             nov, pm, t, raw, p[0], p[1]))
-        if cand:
-            A = np.array(cand, dtype=float)
+                        t = 0 if p in taken else view.get(p, mp.get(p))
+                    if t is None:
+                        cand.append((fa, d, 0.0, 0.0, 1.0, 0.0, m, 0.0, 1.0, 0.5, -1, 0.0, p[0], p[1]))
+                        continue
+                    if t not in allowed:
+                        allowed[t] = self._allowed(t)
+                    if not allowed[t]:
+                        continue
+                    pt = self.pass_[t]
+                    raw = 0.0
+                    if pt.timed:
+                        # модель мира во времени: попытка будет через d−1 ход. Если к тому
+                        # моменту, по модели, закрыто — можно подождать (w ходов) или толкнуть
+                        # (b неудачных попыток: если дверь считает попытки). Это тоже план.
+                        # Ответ зависит только от (тип, что в руках, когда, событие в плане) —
+                        # внутри одного шага одинаковые вопросы запоминаются
+                        key = (t, inv, ds, ev, came)
+                        if key not in tcache:
+                            tcache[key] = self._timed_view(pt, t, inv, d, ds, ev, suspect, came)
+                        mode, cost, pm, unsure, raw, ig = tcache[key]
+                        if cost:
+                            d += cost
+                            if fs is None:
+                                fa = STAY if mode == "wait" else a
+                    else:
+                        if (t, inv) not in cache:
+                            ig = 0.0
+                            if self._need_info:
+                                # о гипотезах (спор между ними) + о самом типе клетки: один опыт
+                                # над n прежними даёт ≈ ½·log2(1 + 1/(n+1)) бит о его вероятностях
+                                ig = pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
+                            cache[(t, inv)] = (*pt.predict(inv), ig)
+                        pm, unsure, ig = cache[(t, inv)]
+                    if t not in per_t:
+                        nt = self.n[t]
+                        per_t[t] = (self.rew[t] / nt if nt else 0.0, 1.0 / math.sqrt(1 + self.fresh[t]))
+                    r, nov = per_t[t]
+                    stale = 0.0
+                    if pm > 0.5:
+                        ek = (t, inv)
+                        if ek not in effect:
+                            effect[ek] = self._effect(t, inv)
+                        ninv = effect[ek]
+                        if self.grammar:
+                            old, again = [], 0
+                            for x, age, k in ev or ():
+                                if x == t and t in trig:
+                                    again = k                # нажимаю снова: счёт растёт
+                                    continue
+                                if age + d - ds <= self.max_wait:
+                                    old.append((x, age + d - ds, k))
+                                elif self.compose:
+                                    old.append((x, self.max_wait + 1, k))
+                            if t in trig:
+                                old.insert(0, (t, 0, min(COUNT, again + 1)))
+                            nev = tuple(old[:self.slots]) or None
+                        elif t in trig:
+                            nev = (t, 0)
+                        elif ev is not None and ev[1] + d - ds <= self.max_wait:
+                            nev = (ev[0], ev[1] + d - ds)
+                        elif ev is not None and self.compose:
+                            nev = (ev[0], self.max_wait + 1)   # «давно, но в этом плане» — для порядка событий
+                        else:
+                            nev = None
+                        if not ninv - inv:
+                            nt = taken
+                        elif left is not None:
+                            lost = inv - ninv
+                            k = min(lost) if lost and self.drops[0] > self.drops[1] else 0
+                            nt = frozenset({**left, p: k}.items())
+                        else:
+                            nt = taken | {p}
+                        ns = (p, ninv, nt, nev)
+                        stale = min(1.0, (self.now - seen.get(p, 0)) / self.stale)
+                        if ns not in dist and ds < self.horizon and not (self.think and len(dist) >= self.think):
+                            dist[ns], first[ns] = d, fa
+                            q.append(ns)
+                    cand.append((fa, d, r, float(unsure), 0.0, stale, m, ig,
+                                 nov, pm, t, raw, p[0], p[1]))
+            A = np.array(cand, dtype=float).reshape(-1, 14)
+        if len(A):
             feats = {"R": A[:, 2], "U": A[:, 3], "F": A[:, 4], "S": A[:, 5], "M": A[:, 6],
                      "I": A[:, 7], "N": A[:, 8], "P": A[:, 9],
                      "H": np.full(len(A), hunger), "Sat": np.full(len(A), 1.0 / hunger),

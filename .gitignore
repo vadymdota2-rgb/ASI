@@ -5,3 +5,5 @@ results/
 REVISION
 *.env
 !deploy/bot.env.example
+asi/native/_plan*.so
+asi/native/tmp*.so

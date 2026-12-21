@@ -23,6 +23,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - run: python -m asi.native || echo "C++-ядро не собралось — агент считает на Python (медленнее, результат тот же)"
       - run: python -m unittest discover -s tests
 
   deploy:
