@@ -46,19 +46,24 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, constitution=True):
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
         self.promise = {}                       # сколько бит обещал план, ведущий к клетке типа t
         agent = self
 
+        # опыт между мирами (asi/agents/memory.py): recall самых частых форм правил из
+        # прошлых миров — их склейки собираются с первых попыток; memory — сама память
+        self.memory = memory
+        forms = tuple(memory.familiar(recall)) if (memory is not None and recall) else ()
+
         class _Models(dict):
             def __missing__(self, t):
                 m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                 surprise=surprise, periods=periods, events=events,
                                 compose=compose, clean=clean, grammar=grammar, invent=invent,
-                                grow=grow,
+                                grow=grow, recall=forms,
                                 context=lambda: agent._context(t))
                 m.track_info = agent._need_info or events
                 self[t] = m

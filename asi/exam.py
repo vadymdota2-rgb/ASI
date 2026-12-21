@@ -115,11 +115,14 @@ def rule_text(rule, names=TYPE_NAMES):
     return " И ".join(one(q) for q in rule)
 
 
-def world(seed, open_door=False):
+def world(seed, open_door=False, rule=None):
     """Мир-загадка: стена посередине, дверь с правилом из генератора, еда за дверью.
-    Кнопки (и ключи) из правила — на обеих сторонах; иногда лишняя кнопка или ключ."""
+    Кнопки (и ключи) из правила — на обеих сторонах; иногда лишняя кнопка или ключ.
+    rule — задать правило самому (семьи миров, asi/transfer.py); случайные числа
+    расходуются так же, так что остальное в мире — как у этого засева."""
     rng = random.Random(seed * 7919 + 1)
-    rule = make_rule(rng)
+    made = make_rule(rng)
+    rule = made if rule is None else rule
     e = GridEnv(seed, 14)
     mid, row = _split(e, RIDDLE)
     marks = {m for q in rule for m in _marks(q)}

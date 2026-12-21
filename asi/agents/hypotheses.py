@@ -7,11 +7,13 @@
 правил. Самые горячие вычисления повторены на C++ (asi/native/plan.cpp), до бита.
 """
 
+import itertools
 from collections import defaultdict
 
 import numpy as np
 
 from .. import native as _nat
+from .memory import shape
 
 DECAY = 0.98       # забывание в оценке гипотез
 PLAUSIBLE = 1.0    # насколько гипотеза может отставать от лучшей, чтобы ещё считаться
@@ -34,8 +36,11 @@ class Passability:
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
-                 grammar=False, invent=False, grow=False):
+                 grammar=False, invent=False, grow=False, recall=()):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
+        # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
+        # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
+        self.recall = tuple(recall)
         # изобретение: агент сам собирает новые части правил из кирпичей и оставляет те,
         # что объясняют опыт (marks — ориентиры, которые он видел; invented — что придумал)
         self.invent, self.marks, self.invented = invent, set(), []
@@ -172,6 +177,28 @@ class Passability:
                 self.hyps[item] = h
         self.invented = best
         self._short = None
+
+    def _recall(self):
+        """Собрать склейки знакомых форм из лучших частей нужных видов (по 3 на часть
+        у пары, по 2 у тройки). Судит их опыт, как любые другие; лишние уберёт пересборка."""
+        by = {}
+        for _, _, n in sorted((h["loss"], i, n) for i, (n, h) in enumerate(self.hyps.items())
+                              if n is not None and not (isinstance(n, tuple) and n[0] in ("and", "try"))):
+            by.setdefault(shape(n), []).append(n)
+        for form in self.recall:
+            top = 3 if len(form) == 2 else 2
+            pools = [by.get(f, [])[:top] for f in form]
+            if len(form) > 3 or not all(pools):
+                continue
+            for combo in itertools.product(*pools):
+                if len(set(combo)) < len(combo):
+                    continue
+                name = combo[0]
+                for c in combo[1:]:
+                    name = ("and", name, c)
+                if len(combo) == 2 and ("and", combo[1], combo[0]) in self.hyps:
+                    continue
+                self.add_item(name)
 
     @staticmethod
     def parts(n):
@@ -332,6 +359,8 @@ class Passability:
                 self._recompose()
                 if self.grow and self.grammar and self.learns % 50 == 0:
                     self._grow()
+            if self.recall and self.grammar and self.learns % 5 == 0:
+                self._recall()
 
     def go_timed(self):
         """Предметов мало, чтобы объяснить эту клетку: ищем правило во времени и событиях."""

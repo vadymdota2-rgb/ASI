@@ -33,7 +33,9 @@ jobs:
           # экзамен: один и тот же набор из 16 миров-загадок — деплои сравнимы между собой
           # (ночью — каждый раз новые миры, см. improve.yml)
           python -m asi.exam --worlds 16 --seed 1000 | tee exam.txt
-          { echo '```'; cat bench.txt; echo; cat arena.txt; echo; cat exam.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # перенос: учится ли учиться — семьи миров с одной формой правила (набор деплоев)
+          python -m asi.transfer --families 4 --seed 3000 | tee transfer.txt
+          { echo '```'; cat bench.txt; echo; cat arena.txt; echo; cat exam.txt; echo; cat transfer.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: results
@@ -53,3 +55,4 @@ jobs:
           $RUN_URL"
           python bot/notify.py
           python bot/notify.py --text-file results/exam.txt --header "🧪 Экзамен: 16 миров-загадок (набор деплоев)"
+          python bot/notify.py --text-file results/transfer.txt --header "🔁 Перенос: семьи миров (учится ли учиться)"
