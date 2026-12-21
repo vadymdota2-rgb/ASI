@@ -38,7 +38,7 @@ class Passability:
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
-                 grammar=False, invent=False, grow=False, recall=(), verify=0.0):
+                 grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -46,6 +46,12 @@ class Passability:
         # изобретение: агент сам собирает новые части правил из кирпичей и оставляет те,
         # что объясняют опыт (marks — ориентиры, которые он видел; invented — что придумал)
         self.invent, self.marks, self.invented = invent, set(), []
+        # окно по опыту (шаг 4.27): кроме окон из готовой сетки WINDOWS, граница окна
+        # «a позже b не больше чем на k» берётся из прожитого — самый большой промежуток,
+        # при котором клетка пускала. Правило — «И» частей, так что при каждом проходе
+        # верна каждая часть: настоящая граница не меньше этой. Сетка (2, 4, 8, 12)
+        # промахивалась мимо 10 и 14 — и агент не мог правило ни выучить, ни отбросить
+        self.fit = fit
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -153,7 +159,31 @@ class Passability:
                     out.append(("prog", ("dt", a, b), ("in", k)))
             for m in MODS:
                 out.append(("prog", ("n", a), ("mod", m)))
+        if self.fit:
+            out += self._fitted(marks)
         return out
+
+    def _fitted(self, marks, most=32):
+        """Окна с границей из опыта: наибольший промежуток a − b (> 0) среди попыток, когда
+        клетка пустила (если его нет в сетке). Только для пар, окно которых уже изобретено
+        и объясняет опыт: уточнить найденное, а не плодить кандидатов (окна на случайных
+        парах сбивали агента в мирах, где промежутков нет вовсе)."""
+        pairs = {(n[1][1], n[1][2]) for n in self.invented if n[1][0] == "dt"}
+        top = {}
+        for _, moved, ctx in self.hist:
+            if not moved:
+                continue
+            last, me = ctx["last"], ctx.get("me")
+            for a in marks:
+                ta = last.get(a, NEVER)
+                if ta == NEVER:
+                    continue
+                for b in marks + ["me"]:
+                    tb = last.get(me if b == "me" else b, NEVER)
+                    if (a, b) in pairs and tb != NEVER and 0 < ta - tb <= most:
+                        top[(a, b)] = max(top.get((a, b), 0), ta - tb)
+        return [("prog", ("dt", a, b), ("in", top[(a, b)])) for a in marks for b in marks + ["me"]
+                if (a, b) in top and top[(a, b)] not in WINDOWS]
 
     def _try_part(self, item):
         """Гипотеза, обученная на прошлом опыте (без добавления в модель)."""
