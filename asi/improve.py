@@ -33,7 +33,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .agents.causal import FEATURES, CausalAgent, default_formula, formula_text
+from .agents.causal import CausalAgent
+from .agents.formula import FEATURES, default_formula, formula_text
 from .agents.envs import ENVS, HIDDEN
 from .arena import live
 

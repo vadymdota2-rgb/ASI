@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 import asi.agents.causal as C
+import asi.native as N
 from asi import exam, improve
 from asi.agents.envs import ENVS, NOVEL
 from asi.native import plan
@@ -15,8 +16,8 @@ CUR = json.loads((Path(__file__).resolve().parent.parent / "asi/agents/improved.
 
 
 def actions(cfg, env, steps, native):
-    keep = C._native
-    C._native = plan if native else None
+    keep = N.plan
+    N.plan = plan if native else None            # один переключатель для всех модулей агента
     try:
         a = C.CausalAgent(seed=3, **cfg)
         obs, out = env.observe(), []
@@ -28,7 +29,7 @@ def actions(cfg, env, steps, native):
             obs = nobs
         return out
     finally:
-        C._native = keep
+        N.plan = keep
 
 
 @unittest.skipIf(plan is None, "нативное ядро не собрано")
@@ -70,11 +71,11 @@ class TestNative(unittest.TestCase):
                                        RIDDLE, 0, False)
                     self.assertEqual((got[0], bool(got[1])), (want[0], bool(want[1])))
                     fast_ig = pt.info_gain(inv, ctx=ctx)
-                    keep, C._native = C._native, None
+                    keep, N.plan = N.plan, None
                     try:
                         self.assertEqual(fast_ig, pt.info_gain(inv, ctx=ctx))   # биты — до бита
                     finally:
-                        C._native = keep
+                        N.plan = keep
 
 
 if __name__ == "__main__":

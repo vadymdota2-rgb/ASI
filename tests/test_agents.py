@@ -299,7 +299,8 @@ class TestAgents(unittest.TestCase):
                 self.n += 1
                 super().append(x)
         C.deque = D
-        native, C._native = C._native, None      # считаю состояния Python-плана; C++ = он же (test_native)
+        import asi.native as N
+        native, N.plan = N.plan, None      # считаю состояния Python-плана; C++ = он же (test_native)
         try:
             for think in (0, 20):
                 seen.clear()
@@ -316,7 +317,7 @@ class TestAgents(unittest.TestCase):
                 else:
                     self.assertGreater(top, 20)
         finally:
-            C.deque, C._native = orig, native
+            C.deque, N.plan = orig, native
 
     def test_doubt_opens_safe(self):
         """Сейф ни разу не пускал: без сомнения агент считает его стеной, с сомнением —

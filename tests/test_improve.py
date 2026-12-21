@@ -11,6 +11,13 @@ class TestImprove(unittest.TestCase):
     def test_fingerprint_stable(self):
         self.assertEqual(improve.fingerprint(), improve.fingerprint())
 
+    def test_constitution_untouched(self):
+        """Конституция заморожена: её байты — те же, что у принятого поколения. Даже
+        безобидная правка (порядок импорта при перестройке модулей) ломала бы проверку."""
+        import json
+        state = json.loads(improve.STATE.read_text())
+        self.assertEqual(improve.fingerprint(), state["fingerprint"])
+
     def test_improved_agent_keeps_constitution(self):
         self.assertTrue(ImprovedAgent(seed=0).constitution)
         self.assertTrue(ImprovedAgent(seed=0, explore=0.5).constitution)

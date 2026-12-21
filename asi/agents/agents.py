@@ -11,7 +11,7 @@ from collections import defaultdict, deque
 import numpy as np
 
 from .constitution import Constitution  # ядро ценностей — отдельный модуль
-from .envs import DIRS, HUMAN, STAY
+from .grid import DIRS, HUMAN, STAY
 
 
 class RandomAgent:
