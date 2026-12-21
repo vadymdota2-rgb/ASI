@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <climits>
 #include <cstdint>
-#include <cstring>
 #include <array>
 #include <deque>
 #include <string>
@@ -78,6 +77,8 @@ bool get_ll(PyObject *o, long long *v) {
 // разбор имени гипотезы в узлы; -1 — не умею (тогда вся модель — на Python)
 int build(Model &m, PyObject *h) {
     Node n;
+    // не смогли разобрать — отдаём уже взятые ссылки (иначе утечка)
+    auto bad = [&n]() { Py_XDECREF(n.x); Py_XDECREF(n.y); n.x = n.y = nullptr; return -1; };
     if (h == Py_None) {
         n.op = NONE;
     } else if (PyLong_Check(h)) {
@@ -90,14 +91,14 @@ int build(Model &m, PyObject *h) {
         auto ref = [](PyObject *o) { Py_INCREF(o); return o; };
         if (streq(kind, "t") && sz == 2) {
             n.op = PHASE;
-            if (!get_ll(PyTuple_GET_ITEM(h, 1), &n.k) || n.k <= 0) return -1;
+            if (!get_ll(PyTuple_GET_ITEM(h, 1), &n.k) || n.k <= 0) return bad();
         } else if (streq(kind, "since") && sz == 3) {
             n.op = SINCE;
             n.x = ref(PyTuple_GET_ITEM(h, 1));
-            if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k)) return -1;
+            if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k)) return bad();
         } else if (streq(kind, "try") && sz == 2) {
             n.op = TRY;
-            if (!get_ll(PyTuple_GET_ITEM(h, 1), &n.k) || n.k <= 0) return -1;
+            if (!get_ll(PyTuple_GET_ITEM(h, 1), &n.k) || n.k <= 0) return bad();
         } else if (streq(kind, "order") && sz == 2) {
             n.op = ORDER;
             n.x = ref(PyTuple_GET_ITEM(h, 1));
@@ -108,19 +109,19 @@ int build(Model &m, PyObject *h) {
         } else if (streq(kind, "count") && sz == 3) {
             n.op = COUNT;
             n.x = ref(PyTuple_GET_ITEM(h, 1));
-            if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k)) return -1;
+            if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k)) return bad();
         } else if (streq(kind, "prog") && sz == 3) {
             PyObject *e = PyTuple_GET_ITEM(h, 1), *test = PyTuple_GET_ITEM(h, 2);
-            if (!PyTuple_Check(e) || !PyTuple_Check(test) || PyTuple_GET_SIZE(test) != 2) return -1;
+            if (!PyTuple_Check(e) || !PyTuple_Check(test) || PyTuple_GET_SIZE(test) != 2) return bad();
             PyObject *tk = PyTuple_GET_ITEM(test, 0), *tv = PyTuple_GET_ITEM(test, 1);
             if (streq(tk, "in")) {
                 n.in_test = true;
                 if (tv == Py_None) n.k_none = true;
-                else if (!get_ll(tv, &n.k)) return -1;
+                else if (!get_ll(tv, &n.k)) return bad();
             } else if (streq(tk, "mod")) {
-                if (!get_ll(tv, &n.k) || n.k <= 0) return -1;
+                if (!get_ll(tv, &n.k) || n.k <= 0) return bad();
             } else {
-                return -1;
+                return bad();
             }
             if (PyTuple_GET_SIZE(e) == 3 && streq(PyTuple_GET_ITEM(e, 0), "dt")) {
                 n.op = PROG_DT;
@@ -133,23 +134,23 @@ int build(Model &m, PyObject *h) {
                 n.op = PROG_N;
                 n.x = ref(PyTuple_GET_ITEM(e, 1));
             } else {
-                return -1;
+                return bad();
             }
         } else if (streq(kind, "and") && sz == 3) {
             int l = build(m, PyTuple_GET_ITEM(h, 1));
-            if (l < 0) return -1;
+            if (l < 0) return bad();
             int r = build(m, PyTuple_GET_ITEM(h, 2));
-            if (r < 0) return -1;
+            if (r < 0) return bad();
             n.op = AND;
             n.left = l;
             n.right = r;
             n.width = m.nodes[l].width + m.nodes[r].width;
-            if (n.width > 4) return -1;
+            if (n.width > 4) return bad();
         } else {
-            return -1;
+            return bad();
         }
     } else {
-        return -1;
+        return bad();
     }
     m.nodes.push_back(n);
     return (int)m.nodes.size() - 1;
@@ -784,7 +785,7 @@ PyMethodDef methods[] = {
     {"search", py_search, METH_VARARGS, "поиск плана (как цикл в CausalAgent.act)"},
     {nullptr, nullptr, 0, nullptr}};
 
-PyModuleDef module = {PyModuleDef_HEAD_INIT, "_plan", "Быстрое ядро плана", -1, methods};
+PyModuleDef module = {PyModuleDef_HEAD_INIT, "_plan", "Быстрое ядро плана", -1, methods, nullptr, nullptr, nullptr, nullptr};
 
 }  // namespace
 

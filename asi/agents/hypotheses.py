@@ -13,7 +13,7 @@ from collections import defaultdict
 import numpy as np
 
 from .. import native as _nat
-from .memory import shape
+from .memory import parts, shape
 
 DECAY = 0.98       # забывание в оценке гипотез
 PLAUSIBLE = 1.0    # насколько гипотеза может отставать от лучшей, чтобы ещё считаться
@@ -200,12 +200,7 @@ class Passability:
                     continue
                 self.add_item(name)
 
-    @staticmethod
-    def parts(n):
-        """Простые части склейки «И» (вложенные «И» раскрываются)."""
-        if isinstance(n, tuple) and n[0] == "and":
-            return Passability.parts(n[1]) + Passability.parts(n[2])
-        return [n]
+    parts = staticmethod(parts)   # простые части склейки «И» (asi/agents/memory.py)
 
     def _grow(self, top=8, keep=2, most=4):
         """Правило из трёх и больше частей: к лучшей склейке «И» добавить ещё одну часть

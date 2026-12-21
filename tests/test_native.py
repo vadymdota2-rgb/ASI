@@ -78,5 +78,16 @@ class TestNative(unittest.TestCase):
                         N.plan = keep
 
 
+    def test_bad_name_no_leak(self):
+        """Имя, которое ядро не умеет разобрать: None, и взятые ссылки отданы (ревизия 4.25)."""
+        import sys
+        cell = object()
+        before = sys.getrefcount(cell)
+        for _ in range(100):
+            self.assertIsNone(plan.compile([(("since", cell, "x"), 0.0, {})], 1.0, 1.0))
+            self.assertIsNone(plan.compile([(("after", cell, cell, 1, 2), 0.0, {})], 1.0, 1.0))
+        self.assertEqual(sys.getrefcount(cell), before)
+
+
 if __name__ == "__main__":
     unittest.main()
