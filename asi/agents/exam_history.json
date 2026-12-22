@@ -1,0 +1,22 @@
+[
+ {
+  "time": "2026-12-22 10:27",
+  "generation": 28,
+  "seed": 2026122200,
+  "version": 2,
+  "understanding": 0.717,
+  "solved": 7,
+  "grasped": 8,
+  "n": 8,
+  "by_part": {
+   "after": 0.548,
+   "count": 0.87,
+   "gap": 0.526,
+   "has": 0.851,
+   "odd": 0.59,
+   "order": 0.656,
+   "phase": 0.787,
+   "within": 0.442
+  }
+ }
+]
