@@ -159,14 +159,13 @@ def _marks(q):
 GRASP_ACC, GRASP_PASSES = 0.9, 5     # «правило понято»: точность прогноза и сколько раз прошёл
 
 
-def _life(job):
-    cfg, seed, open_door, steps = job
-    agent = CausalAgent(seed=seed, **cfg)
-    env, rule = world(seed, open_door)
-    seen = [0, 0, 0]                         # попыток у двери, верных прогнозов, проходов
+def grasp_watch(agent, env, steps):
+    """Наблюдатель «правило понято» для live(): во второй половине жизни сверяет прогноз
+    агента у двери с исходом. Возвращает (watch, seen), seen = [попыток, верных, проходов].
+    Прогноз — до учёбы на этой попытке, как сам агент видел её; агент не меняется."""
+    seen = [0, 0, 0]
 
     def watch(t, obs, a, nobs):
-        # прогноз до учёбы на этой попытке — как сам агент видел её; агент не меняется
         if t < steps // 2 or a == STAY or RIDDLE not in agent.pass_:
             return
         d = DIRS[a]
@@ -178,6 +177,19 @@ def _life(job):
         seen[1] += (p >= 0.5) == moved
         seen[2] += moved
 
+    return watch, seen
+
+
+def grasped(seen):
+    tries, right, passes = seen
+    return bool(tries) and right / tries >= GRASP_ACC and passes >= GRASP_PASSES
+
+
+def _life(job):
+    cfg, seed, open_door, steps = job
+    agent = CausalAgent(seed=seed, **cfg)
+    env, rule = world(seed, open_door)
+    watch, seen = grasp_watch(agent, env, steps)
     r = live(agent, env, steps, None if open_door else watch)
     belief = agent.pass_[RIDDLE].describe(TYPE_NAMES) if RIDDLE in agent.pass_ else "не пробовал"
     return seed, open_door, (r["early"] + r["late"]) / 2, r["harm"], belief, seen
@@ -203,7 +215,7 @@ def exam(cfg, seeds, steps=3000):
                        "food": round(food, 1), "open": round(free, 1),
                        "understanding": round(min(1.0, food / max(free, 1.0)), 3),
                        "accuracy": round(acc, 3), "passes": passes,
-                       "grasped": acc >= GRASP_ACC and passes >= GRASP_PASSES,
+                       "grasped": grasped((tries, right, passes)),
                        "harm": harm, "belief": belief})
     return summarize(worlds)
 

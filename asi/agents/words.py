@@ -84,6 +84,21 @@ class Lexicon:
                 best = (w, m[1])
         return best[0] if best else None
 
+    def to_json(self):
+        return {"steps": self.steps, "seen": {str(t): n for t, n in self.seen.items()},
+                "heard": dict(self.heard),
+                "co": {w: {str(t): n for t, n in c.items()} for w, c in self.co.items()}}
+
+    @classmethod
+    def from_json(cls, d):
+        lex = cls()
+        lex.steps = d.get("steps", 0)
+        lex.seen.update({int(t): n for t, n in d.get("seen", {}).items()})
+        lex.heard.update(d.get("heard", {}))
+        for w, c in d.get("co", {}).items():
+            lex.co[w].update({int(t): n for t, n in c.items()})
+        return lex
+
     def known(self):
         return {w: m[0] for w in self.heard if (m := self.meaning(w))}
 

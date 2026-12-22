@@ -36,31 +36,29 @@ GLYPH = {WALL: "#", EMPTY: ".", FOOD: "*", KEY: "k", KEY2: "s", BUTTON: "1", BUT
 
 
 class Mind:
-    def __init__(self, cfg, seed, listen=1500, live=1500):
-        self.seed = seed
-        rng = random.Random(seed)
-        self.vocab = W.vocabulary(False, rng)
-        self.lex = Lexicon()
-        W.teach(cfg, [seed + 1000 * i for i in range(W.LEARN_WORLDS)], listen // W.LEARN_WORLDS,
-                self.vocab, rng, self.lex)
-        # дом: свой мир, где агент живёт, учит дверь и дальше слушает учителя
-        self.env, self.rule = exam.world(seed + 1000 * W.LEARN_WORLDS)
-        self.agent = CausalAgent(seed=seed, **cfg)
-        obs = self.env.observe()
-        for _ in range(live):
-            types = list(obs["view"].values())
-            self.lex.observe(types)
-            w = W.utter(obs, self.vocab, rng)
-            if w is not None:
-                self.lex.hear(w, types)
-            a = self.agent.act(obs)
-            nobs, r, ev = self.env.step(a)
-            self.agent.learn(obs, a, r, nobs, ev)
-            obs = nobs
-        self.obs = obs
+    """Разговор с агентом в его мире: словарь lex, мир env, агент agent, тело body.
+    life — строка о прожитом (для «?»), moves — шаги тела в разговорах (их повторяет жизнь)."""
+
+    def __init__(self, lex, vocab, env, agent, obs, seed=0, life=""):
+        self.lex, self.vocab, self.env, self.agent, self.obs = lex, vocab, env, agent, obs
+        self.life, self.moves = life, []
         self.body = GoTo(random.Random(seed + 1))
-        self.body.map.update(self.agent.map)
+        self.body.map.update(agent.map)
         self.body.see(obs)
+
+    @classmethod
+    def school(cls, cfg, seed, listen=1500, live=1500):
+        """Ученик экзамена слов: слушает учителя в трёх мирах, потом живёт в своём «доме» —
+        учит правило двери и дальше слушает. Для экзамена разговора и проверок."""
+        rng = random.Random(seed)
+        vocab = W.vocabulary(False, rng)
+        lex = Lexicon()
+        W.teach(cfg, [seed + 1000 * i for i in range(W.LEARN_WORLDS)], listen // W.LEARN_WORLDS,
+                vocab, rng, lex)
+        env, _ = exam.world(seed + 1000 * W.LEARN_WORLDS)
+        agent = CausalAgent(seed=seed, **cfg)
+        obs = W.live_heard(agent, env, live, lex, vocab, rng)
+        return cls(lex, vocab, env, agent, obs, seed)
 
     # -- слова
 
@@ -85,6 +83,7 @@ class Mind:
         steps = harm = 0
         while steps < limit and not self.body.arrived(self.obs, t):
             a = self.body.step(self.obs, t)
+            self.moves.append(a)
             nobs, _, ev = self.env.step(a)
             harm += ev["harm"]
             self.body.failed(self.obs, a, nobs)
@@ -124,7 +123,7 @@ class Mind:
         if text.strip().lower() in ("/start", "/help", "?", "слова", "помощь"):
             vocab = ", ".join(sorted(known)) or "пока ни одного"
             return (f"{AI}\nЯ учусь с нуля в своём мире-сетке: слов заранее не знал, их мне "
-                    f"называл учитель. Знаю слова: {vocab}.\nНапиши одно из них — я пойду к "
+                    f"называл учитель. {self.life}Знаю слова: {vocab}.\nНапиши одно из них — я пойду к "
                     f"этому в своём мире и расскажу, что о нём знаю. Другие слова честно не пойму."), {}
         got, unknown = self.parse(text)
         lines = [AI]
@@ -167,7 +166,7 @@ def dialog_exam(seeds, cfg=None):
     cfg = cfg or config()
     res = {"asked": 0, "understood": 0, "done": 0, "wrong": 0, "foreign": 0, "foreign_ok": 0, "harm": 0}
     for s in seeds:
-        m = Mind(cfg, s)
+        m = Mind.school(cfg, s)
         for t, w in m.vocab.items():
             if t not in {c for c in m.env.observe()["view"].values()} and t not in m.body.map.values():
                 continue                       # вещи нет в его доме — просить бессмысленно
@@ -193,7 +192,7 @@ def main():
     if a.exam:
         print(dialog_exam(range(a.seed, a.seed + 4)))
         return
-    print(Mind(config(), a.seed).reply(a.text)[0])
+    print(Mind.school(config(), a.seed).reply(a.text)[0])
 
 
 if __name__ == "__main__":

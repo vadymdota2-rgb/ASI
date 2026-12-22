@@ -1,5 +1,6 @@
 """Разговор (шаг 4.34): ум отвечает своими словами, чужое — «не знаю», бот говорит только с владельцем."""
 
+import json
 import os
 import unittest
 from unittest import mock
@@ -10,7 +11,7 @@ from asi import talk
 class TestMind(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.mind = talk.Mind(talk.config(), 6000, listen=900, live=900)
+        cls.mind = talk.Mind.school(talk.config(), 6000, listen=900, live=900)
 
     def test_says_it_is_ai_and_lists_words(self):
         text, _ = self.mind.reply("/start")
@@ -47,7 +48,7 @@ class TestChatBot(unittest.TestCase):
     def test_only_owner_and_confirm(self):
         from bot import chat
         ups = {"result": [
-            {"update_id": 5, "message": {"chat": {"id": 111}, "text": "кнопка"}},
+            {"update_id": 5, "message": {"chat": {"id": 111}, "text": "кнопка зюзя"}},
             {"update_id": 6, "message": {"chat": {"id": 999}, "text": "чужой"}},
             {"update_id": 7, "message": {"chat": {"id": 111}}},          # без текста
         ]}
@@ -60,15 +61,23 @@ class TestChatBot(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TELEGRAM_TOKEN": "x", "TELEGRAM_CHAT_ID": "111"}), \
                 mock.patch.object(chat, "call", fake):
             mine, last = chat.pending()
-            self.assertEqual(mine, [("111", "кнопка")])
+            self.assertEqual(mine, [("111", "кнопка зюзя")])
             self.assertEqual(last, 7)
             sent = []
-            with mock.patch.object(chat, "send", lambda c, t: sent.append((c, t))), \
-                    mock.patch("time.strftime", lambda f: "6000"), \
-                    mock.patch("sys.argv", ["chat.py"]):
+            import tempfile
+            from asi import life as L
+            with tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(chat, "send", lambda c, t: sent.append((c, t))), \
+                    mock.patch.object(L, "DAY", 600), \
+                    mock.patch("sys.argv", ["chat.py", "--state", d + "/life.json"]):
                 chat.main()
+                saved = json.loads(open(d + "/life.json").read())
             self.assertEqual([c for c, _ in sent], ["111"])
             self.assertEqual(calls[-1], ("getUpdates", {"offset": 8, "timeout": 0}))
+            self.assertEqual(saved["talks"], 1)
+            text = json.dumps(saved, ensure_ascii=False)
+            self.assertNotIn("зюзя", text)                 # тексты сообщений не хранятся
+            self.assertNotIn("чужой", text)
 
 
 if __name__ == "__main__":

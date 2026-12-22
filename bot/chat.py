@@ -10,14 +10,14 @@
     python bot/chat.py --peek    # только узнать, есть ли что отвечать (для workflow)
 
 Сообщения подтверждаются (offset) после ответа: если запуск упал, ответ придёт в следующий
-раз, а не потеряется. Ум собирается заново на каждый запуск, засев — от даты: в один день
-говоришь с тем же учеником; тело в начале запуска — там, где закончилась его жизнь.
+раз, а не потеряется. Говоришь с агентом его сегодняшнего дня (asi/life.py, шаг 4.35):
+состояние жизни — файл --state, workflow берёт его из ветки `life` и кладёт обратно.
+Тексты сообщений в состояние не пишутся.
 """
 
 import argparse
 import os
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -44,6 +44,7 @@ def pending():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--peek", action="store_true")
+    ap.add_argument("--state", default="life.json")
     a = ap.parse_args()
     if not os.environ.get("TELEGRAM_TOKEN") or not owners():
         print("Нет TELEGRAM_TOKEN или TELEGRAM_CHAT_ID — говорить не с кем.")
@@ -59,10 +60,11 @@ def main():
             call("getUpdates", offset=last + 1, timeout=0)     # чужие — отбросить
         return
     if mine:
-        from asi import talk
-        mind = talk.Mind(talk.config(), int(time.strftime("%Y%m%d")))
-        for chat, text in mine:
-            send(chat, mind.reply(text)[0])
+        from asi.life import Life
+        life = Life.load(a.state)
+        for (chat, _), answer in zip(mine, life.talk([t for _, t in mine])):
+            send(chat, answer)
+        life.save(a.state)
     if last is not None:
         call("getUpdates", offset=last + 1, timeout=0)
     print(f"ответил на {len(mine)}")

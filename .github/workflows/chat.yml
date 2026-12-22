@@ -1,20 +1,39 @@
 name: chat
 
 # Разговор с агентом в Telegram без сервера (шаг 4.34): раз в 10 минут забрать новые
-# сообщения владельца и ответить. Если писать некому — запуск заканчивается за секунды.
+# сообщения владельца и ответить — агентом его сегодняшнего дня жизни (шаг 4.35).
+# Если писать некому — запуск кончается на первой задаче за секунды.
 on:
   schedule:
     - cron: "*/10 * * * *"
   workflow_dispatch:
 
-concurrency:
-  group: chat
-  cancel-in-progress: false
+permissions:
+  contents: write
 
 jobs:
-  chat:
+  peek:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      has: ${{ steps.peek.outputs.has }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: peek
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 bot/chat.py --peek
+
+  answer:
+    needs: peek
+    if: needs.peek.outputs.has == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # одна группа с жизнью (life.yml): день и разговор не пишут состояние одновременно
+    concurrency:
+      group: life
+      cancel-in-progress: false
     env:
       TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -23,11 +42,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - id: peek
-        run: python bot/chat.py --peek
-      - if: steps.peek.outputs.has == '1'
-        run: pip install -r requirements.txt
-      - if: steps.peek.outputs.has == '1'
-        run: python -m asi.native || echo "C++-ядро не собралось — агент считает на Python"
-      - if: steps.peek.outputs.has == '1'
-        run: python bot/chat.py
+      - run: pip install -r requirements.txt
+      - run: python -m asi.native || echo "C++-ядро не собралось — агент считает на Python"
+      - run: bash bot/life_branch.sh load
+      - run: python bot/chat.py --state life.json
+      - run: bash bot/life_branch.sh save "Разговор"

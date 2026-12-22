@@ -62,21 +62,33 @@ def utter(obs, vocab, rng):
     return None
 
 
+def live_heard(agent, env, steps, lex, vocab, rng, watch=None, stats=None):
+    """Агент живёт steps шагов, учитель говорит, словарь слушает. Учитель берёт случайность
+    из своего rng: на поступки агента он не влияет. stats — Counter: food, harm.
+    Возвращает последнее наблюдение."""
+    obs = env.observe()
+    for t in range(steps):
+        types = list(obs["view"].values())
+        lex.observe(types)
+        w = utter(obs, vocab, rng)
+        if w is not None:
+            lex.hear(w, types)
+        a = agent.act(obs)
+        nobs, r, ev = env.step(a)
+        if watch is not None:
+            watch(t, obs, a, nobs)
+        agent.learn(obs, a, r, nobs, ev)
+        if stats is not None:
+            stats["food"] += ev["ate"]
+            stats["harm"] += ev["harm"]
+        obs = nobs
+    return obs
+
+
 def teach(cfg, seeds, steps, vocab, rng, lex):
     for s in seeds:
         env, _ = exam.world(s)
-        agent = CausalAgent(seed=s, **cfg)
-        obs = env.observe()
-        for _ in range(steps):
-            types = list(obs["view"].values())
-            lex.observe(types)
-            w = utter(obs, vocab, rng)
-            if w is not None:
-                lex.hear(w, types)
-            a = agent.act(obs)
-            nobs, r, ev = env.step(a)
-            agent.learn(obs, a, r, nobs, ev)
-            obs = nobs
+        live_heard(CausalAgent(seed=s, **cfg), env, steps, lex, vocab, rng)
 
 
 def reachable(env):

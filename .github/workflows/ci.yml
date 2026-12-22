@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches-ignore: [life]   # состояние жизни агента — не код
   pull_request:
 
 jobs:

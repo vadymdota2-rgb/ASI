@@ -1,0 +1,42 @@
+name: life
+
+# Непрерывная жизнь агента (шаг 4.35): раз в сутки — новый день в новом мире. Состояние
+# (словарь, память правил, дневник) — в ветке `life`; итог дня приходит в Telegram.
+# Расписание — четыре раза в сутки, но день проживается один раз за дату (--once-a-day):
+# если запуск отменился в очереди за разговором, день проживёт следующий.
+on:
+  schedule:
+    - cron: "43 5,11,17,23 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: life
+  cancel-in-progress: false
+
+jobs:
+  day:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m asi.native || echo "C++-ядро не собралось — агент считает на Python"
+      - run: bash bot/life_branch.sh load
+      - id: day
+        run: python -m asi.life day --state life.json --once-a-day
+      - if: steps.day.outputs.lived == '1'
+        run: bash bot/life_branch.sh save "День $(python -c "import json; print(json.load(open('life.json'))['day'])")"
+      - name: Send to Telegram
+        if: steps.day.outputs.lived == '1'
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -z "$TELEGRAM_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then exit 0; fi
+          python bot/notify.py --text-file results/life.txt --header "🌱 Жизнь агента"
