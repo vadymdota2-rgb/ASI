@@ -40,7 +40,7 @@ class TestLearners(unittest.TestCase):
 
 class TestTelegram(unittest.TestCase):
     def test_chunks_split_by_lines(self):
-        from bot.telegram_bot import chunks
+        from bot.tg import chunks
         text = "".join(f"строка {i} <&>\n" for i in range(2000))
         parts = chunks(text)
         self.assertEqual("".join(parts), text)

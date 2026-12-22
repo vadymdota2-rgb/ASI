@@ -1,0 +1,33 @@
+name: chat
+
+# Разговор с агентом в Telegram без сервера (шаг 4.34): раз в 10 минут забрать новые
+# сообщения владельца и ответить. Если писать некому — запуск заканчивается за секунды.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: chat
+  cancel-in-progress: false
+
+jobs:
+  chat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: peek
+        run: python bot/chat.py --peek
+      - if: steps.peek.outputs.has == '1'
+        run: pip install -r requirements.txt
+      - if: steps.peek.outputs.has == '1'
+        run: python -m asi.native || echo "C++-ядро не собралось — агент считает на Python"
+      - if: steps.peek.outputs.has == '1'
+        run: python bot/chat.py
