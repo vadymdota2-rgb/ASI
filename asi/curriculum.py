@@ -95,10 +95,12 @@ def world(seed, level):
     пропускаются), мир — exam.world."""
     k, kinds, n, _, green = spec(level)
     rng = random.Random(seed * 104729 + 7)
-    while True:
+    for _ in range(1000):
         rule = exam.make_rule(rng, k, kinds, (KEY, KEY2, KEY3) if green else (KEY, KEY2))
         if feasible(rule):
             break
+    else:
+        raise ValueError(f"уровень {level}: проходимого правила не нашлось")
     env, rule = exam.world(seed, rule=rule, n=n)
     if green and not any(KEY3 in row for row in env.grid):
         env.place(KEY3, 1, lambda i, j, mid=env.n // 2: j < mid)   # новая вещь — новое слово

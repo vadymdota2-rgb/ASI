@@ -52,7 +52,7 @@ class CausalAgent:
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, fit=False,
-                 regrow=False, retest=False, keep=0, carry=False, constitution=True):
+                 regrow=False, retest=False, keep=0, carry=False, binarize=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -69,7 +69,7 @@ class CausalAgent:
                 m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                 surprise=surprise, periods=periods, events=events,
                                 compose=compose, clean=clean, grammar=grammar, invent=invent,
-                                grow=grow, recall=forms, verify=verify, fit=fit,
+                                grow=grow, recall=forms, verify=verify, fit=fit, binarize=binarize,
                                 context=lambda: agent._context(t))
                 m.track_info = agent._need_info or events
                 self[t] = m
@@ -349,6 +349,8 @@ class CausalAgent:
                 return {x for x in h[1][1:] if x != "me"}
             if h[0] == "and":
                 return events_in(h[1]) | events_in(h[2])
+            if h[0] == "in":
+                return events_in(h[1])
             return set()
 
         # возраст события важен только частям «шаги после X» и «a позже b не больше k»:
@@ -362,6 +364,8 @@ class CausalAgent:
                 return {x for x in h[1][1:] if x != "me"}
             if h[0] == "and":
                 return aged_in(h[1]) | aged_in(h[2])
+            if h[0] == "in":
+                return aged_in(h[1])
             return set()
 
         trig, suspect, aged = set(), {}, set()

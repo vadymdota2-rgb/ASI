@@ -29,6 +29,16 @@ NEVER = -10**9
 VERIFY_WINDOW = 20              # сколько попыток новичок (проверка перемены) соревнуется
 
 
+BINARY_PASSES = 8              # с какого числа проходов часть сворачивается в «да/нет»
+
+
+def kind(n):
+    """Вид части; свёртка «да/нет» — вида своей части."""
+    if not isinstance(n, tuple):
+        return None
+    return n[1][0] if n[0] == "in" else n[0]
+
+
 def _h2(p):
     """Двоичная энтропия одного числа (как h2 в plan.cpp: тот же log2, тот же порядок)."""
     p = min(max(p, 1e-9), 1 - 1e-9)
@@ -40,7 +50,8 @@ class Passability:
 
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
-                 grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False):
+                 grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
+                 binarize=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -54,6 +65,15 @@ class Passability:
         # верна каждая часть: настоящая граница не меньше этой. Сетка (2, 4, 8, 12)
         # промахивалась мимо 10 и 14 — и агент не мог правило ни выучить, ни отбросить
         self.fit = fit
+        # части «да/нет» (шаг 4.37): правило — «И» частей, и склейка держит отдельный счёт
+        # на каждое сочетание значений всех частей: фаза 0..11 × шаги 0..14 × счёт 0..2 —
+        # сотни клеток, и каждой нужен свой опыт. Дверь пускает, только если верна каждая
+        # часть, — значит, при каждом проходе значение части «открытое». Отрезок от
+        # меньшего до большего значения при проходах — часть «да/нет» («фаза 0–5», «не
+        # дальше 12 шагов»): у склейки четырёх таких частей 16 клеток, а не сотни.
+        # Свёртки — новые части наравне с прочими (их судит опыт, склейки собираются и
+        # из них), пересчитываются каждые 25 попыток: граница уточняется с опытом
+        self.binarize, self.binary = binarize, []
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -129,6 +149,9 @@ class Passability:
                 return last.get(h[1], -10**9) > last.get(h[2], -10**9)
             if kind == "and":                # две части вместе
                 return (Passability._cond(h[1], inv, ctx), Passability._cond(h[2], inv, ctx))
+            if kind == "in":                 # часть «да/нет»: значение части в [lo, hi]
+                v = Passability._cond(h[1], inv, ctx)
+                return not isinstance(v, str) and h[2] <= v <= h[3]
         return h in inv
 
     @staticmethod
@@ -222,6 +245,37 @@ class Passability:
         self.invented = best
         self._short = None
 
+    def _binarize(self, top=6):
+        """Свернуть лучшие многозначные части (фаза, шаги после X, счёт) в «да/нет»:
+        значение между наименьшим и наибольшим при проходах. Отрезок, в который попадают
+        все значения из опыта, ничего не различает — такой не нужен. Прежние свёртки с
+        другим отрезком (опыт уточнил границу) заменяются."""
+        atoms = sorted((h["loss"], i, n) for i, (n, h) in enumerate(self.hyps.items())
+                       if isinstance(n, tuple) and n[0] in ("t", "since", "count"))[:top]
+        made = []
+        for _, _, a in atoms:
+            seen = [(self._cond(a, inv, ctx), moved) for inv, moved, ctx in self.hist]
+            pos = [v for v, moved in seen if moved]
+            if len(pos) < BINARY_PASSES:       # по двум-трём проходам отрезок уже правды
+                continue
+            lo, hi = min(pos), max(pos)
+            # одна граница там, где она по смыслу одна: «шаги после X» — не дальше hi
+            # (раньше — тоже можно, просто не успел), счёт — не меньше lo (больше — тоже)
+            if a[0] == "since":
+                lo = 0
+            elif a[0] == "count":
+                hi = a[2]
+            if all(lo <= v <= hi for v, _ in seen):
+                continue
+            made.append(("in", a, lo, hi))
+        for item in self.binary:
+            if item not in made and item in self.hyps:
+                del self.hyps[item]
+        for item in made:
+            self.add_item(item)
+        self.binary = made
+        self._short = None
+
     def _recall(self):
         """Собрать склейки знакомых форм из лучших частей нужных видов (по 3 на часть
         у пары, по 2 у тройки). Судит их опыт, как любые другие; лишние уберёт пересборка."""
@@ -260,8 +314,8 @@ class Passability:
         atoms = sorted((h["loss"], i, n) for i, (n, h) in enumerate(self.hyps.items())
                        if n is not None and n not in have
                        and not (isinstance(n, tuple) and n[0] in ("and", "try")))
-        pool = [n for _, _, n in atoms if not (isinstance(n, tuple) and n[0] == "t")][:top]
-        pool += [n for _, _, n in atoms if isinstance(n, tuple) and n[0] == "t"][:1]
+        pool = [n for _, _, n in atoms if kind(n) != "t"][:top]
+        pool += [n for _, _, n in atoms if kind(n) == "t"][:1]
         lim = self.hyps[best]["loss"] - 1.0
         found = []
         for i, c in enumerate(pool):
@@ -450,6 +504,8 @@ class Passability:
             if self.learns % 25 == 0:
                 if self.invent and self.grammar and self.learns % 50 == 0:
                     self._invent()
+                if self.binarize and self.grammar:
+                    self._binarize()
                 self._recompose()
                 if self.grow and self.grammar and self.learns % 50 == 0:
                     self._grow()
@@ -516,13 +572,12 @@ class Passability:
         # Склейки с фазой цикла или номером попытки не собираем: они подгоняются под
         # прошлое, и ценность плана начинает дёргаться от шага к шагу
         items = [n for _, _, n in atoms if not isinstance(n, tuple)][:2]
-        events = [n for _, _, n in atoms if isinstance(n, tuple)
-                  and n[0] in ("since", "order", "after", "count", "prog")][:top]
+        events = [n for _, _, n in atoms if kind(n) in ("since", "order", "after", "count", "prog")][:top]
         pairs = [(a, b) for a in items for b in events]
         if self.grammar:                     # и два события вместе
             pairs += [(a, b) for i, a in enumerate(events) for b in events[i + 1:]]
             # и «время И событие»: лучшая фаза цикла с лучшими событиями
-            phases = [n for _, _, n in atoms if isinstance(n, tuple) and n[0] == "t"][:1]
+            phases = [n for _, _, n in atoms if kind(n) == "t"][:1]
             pairs += [(a, b) for a in phases for b in events]
         for a, b in pairs:
             if ("and", a, b) not in self.hyps and ("and", b, a) not in self.hyps:
@@ -638,12 +693,21 @@ class Passability:
                 w = "" if test[1] is None else f" не больше чем на {test[1]} шаг."
                 return f"«{names[e[1]]}» позже {b}{w} (придумал сам)"
             return f"число «{names[e[1]]}» после прохода mod {test[1]} (придумал сам)"
+        if n[0] == "in":
+            a, lo, hi = n[1], n[2], n[3]
+            if a[0] == "t":
+                return f"фаза цикла {a[1]} от {lo} до {hi}"
+            if a[0] == "since":
+                return f"«{names[a[1]]}» не дальше {hi} шагов назад" + (f" и не ближе {lo}" if lo else "")
+            if hi >= a[2]:
+                return f"«{names[a[1]]}» после прохода не меньше {lo} раз"
+            return f"«{names[a[1]]}» после прохода от {lo} до {hi} раз"
         return f"({Passability.name_text(n[1], names)}) И ({Passability.name_text(n[2], names)})"
 
     def describe(self, names):
         """Какая гипотеза победила — человеческим языком."""
         name, h = min(self.hyps.items(), key=lambda kv: kv[1]["loss"])
-        if isinstance(name, tuple) and name[0] in ("and", "order", "after", "count", "prog"):
+        if isinstance(name, tuple) and name[0] in ("and", "order", "after", "count", "prog", "in"):
             ok = [c for c, v in h["counts"].items() if v[1] and v[0] > v[1] / 2]
             return f"зависит от: {self.name_text(name, names)}; проходимо при {ok}"
         if name is None:

@@ -3,6 +3,7 @@
 import json
 import os
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from asi import talk
@@ -71,7 +72,7 @@ class TestChatBot(unittest.TestCase):
                     mock.patch.object(L, "DAY", 600), \
                     mock.patch("sys.argv", ["chat.py", "--state", d + "/life.json"]):
                 chat.main()
-                saved = json.loads(open(d + "/life.json").read())
+                saved = json.loads(Path(d, "life.json").read_text())
             self.assertEqual([c for c, _ in sent], ["111"])
             self.assertEqual(calls[-1], ("getUpdates", {"offset": 8, "timeout": 0}))
             self.assertEqual(saved["talks"], 1)

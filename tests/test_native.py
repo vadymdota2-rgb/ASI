@@ -47,10 +47,24 @@ class TestNative(unittest.TestCase):
         девается предмет», оптимизм, смесь, забывание (тогда предсказание — на Python)."""
         for extra in ({"grammar": False, "invent": False, "grow": False, "probe": 0.0},
                       {"trail": False, "drop": False}, {"optimism": 1.0}, {"mix": 2.0},
-                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}):
+                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}):
             with self.subTest(**extra):
                 self.same(dict(CUR, **extra), lambda: ENVS["лаборатория"][0](4), 300)
         self.same(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)
+
+    def test_binary_parts(self):
+        """Части «да/нет» (шаг 4.37): C++ = Python на мире с правилом из четырёх частей,
+        и свёртки правда попадают в модель, которую считает C++."""
+        from asi import curriculum
+        from asi.agents.envs import RIDDLE
+        cfg = dict(CUR, binarize=True)
+        self.same(cfg, lambda: curriculum.world(104, 8)[0], 1500)
+        a = C.CausalAgent(seed=104, **cfg)
+        from asi.arena import live
+        live(a, curriculum.world(104, 8)[0], 1500)
+        pt = a.pass_[RIDDLE]
+        self.assertTrue(any(isinstance(n, tuple) and n[0] == "in" for n in pt.hyps))
+        self.assertIsNotNone(pt.gain_model())
 
     def test_predict_matches(self):
         """Предсказание двери и ожидаемые биты на C++ = Python на множестве ситуаций."""
@@ -77,6 +91,30 @@ class TestNative(unittest.TestCase):
                     finally:
                         N.plan = keep
 
+    def test_wide_and(self):
+        """«И» из 5 и 6 частей (уровни 10–13 учебного плана): код в 128 бит, C++ = Python
+        (до 4.37 ядро на такой склейке отдавало всю модель Python)."""
+        import random
+        from asi.agents.grid import BUTTON, BUTTON2
+        from asi.agents.hypotheses import Passability
+        p = Passability(periods=14, events=True, compose=True, grammar=True)
+        p.timed = True
+        five = ("and", ("and", ("and", ("and", ("t", 12), ("since", BUTTON, 14)), ("count", BUTTON2, 2)), 4),
+                ("order", BUTTON))
+        for n in (five, ("and", five, 5)):
+            p.add_item(n)
+        rng = random.Random(1)
+        ctxs = [{"t": i * 3, "last": {BUTTON: rng.randrange(i * 3 + 1), 20: rng.randrange(i * 3 + 1)},
+                 "tries": i % 4, "me": 20, "counts": {BUTTON2: rng.randrange(3)}} for i in range(300)]
+        invs = [frozenset({4}) if rng.random() < 0.5 else frozenset() for _ in ctxs]
+        for inv, ctx in list(zip(invs, ctxs))[:200]:
+            p.learn(inv, rng.random() < 0.3, ctx)
+        fast = p.fast()
+        self.assertIsNotNone(fast)
+        for inv, ctx in zip(invs[200:], ctxs[200:]):
+            want = p.predict(inv, ctx=ctx)
+            got = plan.predict(fast, inv, ctx["t"], ctx["tries"], ctx["last"], ctx["counts"], 20, 0, False)
+            self.assertEqual((got[0], bool(got[1])), (want[0], bool(want[1])))
 
     def test_odd_keys_fall_back(self):
         """Ключ-не-число в словаре событий: ядро не гадает, а отдаёт None (считает Python)."""

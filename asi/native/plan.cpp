@@ -25,15 +25,20 @@ namespace {
 
 const long long NEVER = -1000000000LL;
 const int BITS = 15;
+// код сочетания значений частей: по BITS бит на часть. 128 бит — до 8 частей в «И»
+// (правила из 5–7 частей на последних уровнях учебного плана тоже считаются на C++)
+__extension__ typedef unsigned __int128 Code;
+const int MAX_WIDTH = 128 / BITS;
 const long long OFFSET = 1LL << 14;
 
-enum Op { NONE, ITEM, PHASE, SINCE, TRY, ORDER, AFTER, COUNT, PROG_DT, PROG_N, AND };
+enum Op { NONE, ITEM, PHASE, SINCE, TRY, ORDER, AFTER, COUNT, PROG_DT, PROG_N, AND, IN };
 
 struct Node {
     int op = NONE;
     PyObject *x = nullptr, *y = nullptr;   // типы клеток (ключи словарей), свои ссылки
     bool x_me = false, y_me = false;       // "me" — тип самой двери
-    long long k = 0;                       // период, предел, модуль, окно
+    long long k = 0;                       // период, предел, модуль, окно; «да/нет»: от
+    long long hi = 0;                      // «да/нет» (шаг 4.37): значение части в [k, hi]
     bool in_test = false, k_none = false;  // проверка («в окне» или «остаток»)
     int left = -1, right = -1, width = 1;  // для «И»
     long long xk = 0, yk = 0;              // x, y как числа (ключи last/counts — числа)
@@ -44,7 +49,7 @@ struct Hyp {
     int root;
     bool is_tuple;
     double loss;
-    std::vector<std::pair<uint64_t, std::pair<long long, long long>>> table;   // код -> (m, n)
+    std::vector<std::pair<Code, std::pair<long long, long long>>> table;   // код -> (m, n)
 };
 
 struct Model {
@@ -59,10 +64,10 @@ struct Model {
     }
 };
 
-bool atom_code(long long v, uint64_t *out) {
+bool atom_code(long long v, Code *out) {
     long long c = v + OFFSET + 1;
     if (c < 1 || c >= (1LL << BITS)) return false;
-    *out = (uint64_t)c;
+    *out = (Code)c;
     return true;
 }
 
@@ -139,6 +144,13 @@ int build(Model &m, PyObject *h) {
             } else {
                 return bad();
             }
+        } else if (streq(kind, "in") && sz == 4) {
+            // часть «да/нет»: («in», часть, lo, hi) — значение части в [lo, hi]
+            if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k) || !get_ll(PyTuple_GET_ITEM(h, 3), &n.hi)) return bad();
+            int l = build(m, PyTuple_GET_ITEM(h, 1));
+            if (l < 0) return bad();
+            n.op = IN;
+            n.left = l;
         } else if (streq(kind, "and") && sz == 3) {
             int l = build(m, PyTuple_GET_ITEM(h, 1));
             if (l < 0) return bad();
@@ -148,7 +160,7 @@ int build(Model &m, PyObject *h) {
             n.left = l;
             n.right = r;
             n.width = m.nodes[l].width + m.nodes[r].width;
-            if (n.width > 4) return bad();
+            if (n.width > MAX_WIDTH) return bad();
         } else {
             return bad();
         }
@@ -162,11 +174,11 @@ int build(Model &m, PyObject *h) {
 }
 
 // ключ словаря опыта -> код (по форме гипотезы)
-bool key_code(const Model &m, int ni, PyObject *key, uint64_t *out) {
+bool key_code(const Model &m, int ni, PyObject *key, Code *out) {
     const Node &n = m.nodes[ni];
     if (n.op == AND) {
         if (!PyTuple_Check(key) || PyTuple_GET_SIZE(key) != 2) return false;
-        uint64_t a, b;
+        Code a, b;
         if (!key_code(m, n.left, PyTuple_GET_ITEM(key, 0), &a)) return false;
         if (!key_code(m, n.right, PyTuple_GET_ITEM(key, 1), &b)) return false;
         *out = (a << (BITS * m.nodes[n.right].width)) | b;
@@ -205,7 +217,7 @@ long long pymod(long long a, long long b) {
 }
 
 // условие гипотезы в ситуации c -> код; false — не смог (ошибка/вне рамок)
-bool eval(const Model &m, int ni, const Ctx &c, uint64_t *out) {
+bool eval(const Model &m, int ni, const Ctx &c, Code *out) {
     const Node &n = m.nodes[ni];
     long long v, a, b;
     switch (n.op) {
@@ -248,8 +260,15 @@ bool eval(const Model &m, int ni, const Ctx &c, uint64_t *out) {
         v = lookup(c.counts, n.xint, n.xk, 0);
         if (n.in_test) return atom_code(0 < v && (n.k_none || v <= n.k), out);
         return atom_code(pymod(v, n.k), out);
+    case IN: {
+        Code l;
+        if (!eval(m, n.left, c, &l)) return false;
+        if (l == 0) return atom_code(0, out);   // «never» — не число: не в отрезке
+        v = (long long)l - OFFSET - 1;
+        return atom_code(n.k <= v && v <= n.hi, out);
+    }
     case AND: {
-        uint64_t l, r;
+        Code l, r;
         if (!eval(m, n.left, c, &l) || !eval(m, n.right, c, &r)) return false;
         *out = (l << (BITS * m.nodes[n.right].width)) | r;
         return true;
@@ -268,7 +287,7 @@ bool predict(const Model &m, const Ctx &c, bool skip_tuples, double *p, bool *un
     size_t bi = 0;
     for (size_t i = 0; i < H; ++i) {
         const Hyp &h = m.hyps[i];
-        uint64_t code;
+        Code code;
         if (!eval(m, h.root, c, &code)) return false;
         auto it = std::lower_bound(h.table.begin(), h.table.end(),
                                    std::make_pair(code, std::make_pair(LLONG_MIN, LLONG_MIN)));
@@ -323,7 +342,7 @@ PyObject *py_compile(PyObject *, PyObject *args) {
         PyObject *key, *val;
         Py_ssize_t pos = 0;
         while (PyDict_Next(counts, &pos, &key, &val)) {
-            uint64_t code;
+            Code code;
             long long mv, nv;
             if (!key_code(*m, h.root, key, &code) || !PyList_Check(val) || PyList_GET_SIZE(val) < 2
                 || !get_ll(PyList_GET_ITEM(val, 0), &mv) || !get_ll(PyList_GET_ITEM(val, 1), &nv)) {
@@ -424,7 +443,7 @@ bool gain_of(const Model &m, const double *w, const Ctx &c, double *out) {
     double mix = 0.0, ent = 0.0;
     for (size_t i = 0; i < m.hyps.size(); ++i) {
         const Hyp &h = m.hyps[i];
-        uint64_t code;
+        Code code;
         if (!eval(m, h.root, c, &code)) return false;
         auto it = std::lower_bound(h.table.begin(), h.table.end(),
                                    std::make_pair(code, std::make_pair(LLONG_MIN, LLONG_MIN)));

@@ -190,16 +190,20 @@ def _student(job):
 
 def run(cfg, seeds, steps, scramble=False, noise=None):
     global NOISE
+    keep = NOISE
     if noise is not None:
-        NOISE = noise                  # до fork: ученики видят то же
-    jobs = [(cfg, s, steps, scramble) for s in seeds]
-    n = os.cpu_count() or 1
-    if n > 1:
-        import multiprocessing as mp
-        with mp.get_context("fork").Pool(n) as pool:
-            out = pool.map(_student, jobs)
-    else:
-        out = [_student(j) for j in jobs]
+        NOISE = noise                  # до fork: ученики видят то же; после — как было
+    try:
+        jobs = [(cfg, s, steps, scramble) for s in seeds]
+        n = os.cpu_count() or 1
+        if n > 1:
+            import multiprocessing as mp
+            with mp.get_context("fork").Pool(n) as pool:
+                out = pool.map(_student, jobs)
+        else:
+            out = [_student(j) for j in jobs]
+    finally:
+        NOISE = keep
     tot = lambda k, i: sum(o[k][i] for o in out)
     rate = lambda k: tot(k, 0) / max(tot(k, 2), 1)
     return {"students": out, "steps": steps, "scramble": scramble,

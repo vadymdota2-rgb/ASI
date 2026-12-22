@@ -36,6 +36,8 @@ def shape(name):
         return f"prog:{what}:{test[0]}{'' if test[1] is None else test[1]}"
     if kind == "and":
         return "and(" + ",".join(sorted(shape(p) for p in parts(name))) + ")"
+    if kind == "in":                       # часть «да/нет» (шаг 4.37) — форма её части
+        return "in:" + shape(name[1])
     return kind
 
 
