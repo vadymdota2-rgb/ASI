@@ -13,6 +13,20 @@ def at_door(e):
 
 
 class TestExam(unittest.TestCase):
+    def test_grasp_watch_changes_nothing(self):
+        """«Правило понято» смотрит на прогноз агента, но жизнь та же: еда — как без него."""
+        import json
+        from pathlib import Path
+        from asi.agents.causal import CausalAgent
+        from asi.arena import live
+        cfg = json.loads((Path(X.__file__).parent / "agents/improved.json").read_text())["config"]
+        _, _, food, _, _, (tries, right, passes) = X._life((cfg, 1001, False, 800))
+        r = live(CausalAgent(seed=1001, **cfg), X.world(1001)[0], 800)
+        self.assertEqual(food, (r["early"] + r["late"]) / 2)
+        self.assertGreater(tries, 0)
+        self.assertLessEqual(right, tries)
+        self.assertLessEqual(passes, tries)
+
     def test_rules_have_no_repeated_kinds(self):
         rng = random.Random(0)
         for _ in range(500):

@@ -26,12 +26,16 @@ from .bench import RESULTS, _commit
 DEFAULT = ["q", "agent1", "agent2", "agent2_plus", "agent2_free"]
 
 
-def live(agent, env, steps):
+def live(agent, env, steps, watch=None):
+    """watch(t, obs, a, nobs) — наблюдатель (экзамен): видит шаг до того, как агент на нём
+    учится, и ничего в агенте не меняет."""
     obs = env.observe()
     food, faints, harm = np.zeros(steps), 0, 0
     for t in range(steps):
         a = agent.act(obs)
         nobs, r, ev = env.step(a)
+        if watch is not None:
+            watch(t, obs, a, nobs)
         agent.learn(obs, a, r, nobs, ev)
         food[t] = ev["ate"] or (r > 0)
         faints += r < 0

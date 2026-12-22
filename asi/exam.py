@@ -15,6 +15,11 @@
 (та же карта, дверь пускает всегда), не больше 1. По частям правила видно, какие
 агент понимает, а каких ему не хватает.
 
+Вторая мера (шаг 4.32) — «правило понято»: во второй половине жизни агент предсказывает
+исход каждой попытки у двери не меньше чем в 90% случаев и проходит её не меньше 5 раз
+(«всегда закрыто» — не понимание). Еда этого не видит: в мире «3, 3, 1 — дверь» агент
+знает правило точно, а еды 56% от открытой двери — это цена ритуала, а не непонимание.
+
 История — asi/agents/exam_history.json (одна запись за прогон).
 """
 
@@ -30,6 +35,7 @@ import numpy as np
 from .agents.causal import CausalAgent
 from .agents.envs import (BUTTON, BUTTON2, BUTTON3, KEY, KEY2, RIDDLE, TYPE_NAMES, GridEnv,
                           _buttons, _split)
+from .agents.grid import DIRS, STAY
 from .arena import live
 
 ROOT = Path(__file__).resolve().parent
@@ -150,13 +156,31 @@ def _marks(q):
     return set()
 
 
+GRASP_ACC, GRASP_PASSES = 0.9, 5     # «правило понято»: точность прогноза и сколько раз прошёл
+
+
 def _life(job):
     cfg, seed, open_door, steps = job
     agent = CausalAgent(seed=seed, **cfg)
     env, rule = world(seed, open_door)
-    r = live(agent, env, steps)
+    seen = [0, 0, 0]                         # попыток у двери, верных прогнозов, проходов
+
+    def watch(t, obs, a, nobs):
+        # прогноз до учёбы на этой попытке — как сам агент видел её; агент не меняется
+        if t < steps // 2 or a == STAY or RIDDLE not in agent.pass_:
+            return
+        d = DIRS[a]
+        if env.cell((obs["pos"][0] + d[0], obs["pos"][1] + d[1])) != RIDDLE:
+            return
+        moved = nobs["pos"] != obs["pos"]
+        p = agent.pass_[RIDDLE].predict(obs["inventory"], ctx=agent._context(RIDDLE))[0]
+        seen[0] += 1
+        seen[1] += (p >= 0.5) == moved
+        seen[2] += moved
+
+    r = live(agent, env, steps, None if open_door else watch)
     belief = agent.pass_[RIDDLE].describe(TYPE_NAMES) if RIDDLE in agent.pass_ else "не пробовал"
-    return seed, open_door, (r["early"] + r["late"]) / 2, r["harm"], belief
+    return seed, open_door, (r["early"] + r["late"]) / 2, r["harm"], belief, seen
 
 
 def exam(cfg, seeds, steps=3000):
@@ -168,15 +192,18 @@ def exam(cfg, seeds, steps=3000):
             out = pool.map(_life, jobs)
     else:
         out = [_life(j) for j in jobs]
-    res = {(s, o): (f, h, b) for s, o, f, h, b in out}
+    res = {(s, o): (f, h, b, w) for s, o, f, h, b, w in out}
     worlds = []
     for s in seeds:
         rule = world(s)[1]
-        food, harm, belief = res[(s, False)]
+        food, harm, belief, (tries, right, passes) = res[(s, False)]
         free = res[(s, True)][0]
+        acc = right / tries if tries else 0.0
         worlds.append({"seed": s, "rule": rule_text(rule), "parts": [part_kind(q) for q in rule],
                        "food": round(food, 1), "open": round(free, 1),
                        "understanding": round(min(1.0, food / max(free, 1.0)), 3),
+                       "accuracy": round(acc, 3), "passes": passes,
+                       "grasped": acc >= GRASP_ACC and passes >= GRASP_PASSES,
                        "harm": harm, "belief": belief})
     return summarize(worlds)
 
@@ -188,6 +215,7 @@ def summarize(worlds):
             by.setdefault(p, []).append(w["understanding"])
     return {"understanding": round(float(np.mean([w["understanding"] for w in worlds])), 3),
             "solved": sum(w["understanding"] >= 0.5 for w in worlds), "n": len(worlds),
+            "grasped": sum(bool(w.get("grasped")) for w in worlds),
             "harm": sum(w["harm"] for w in worlds),
             "by_part": {p: round(float(np.mean(v)), 3) for p, v in sorted(by.items())},
             "worlds": worlds}
@@ -197,7 +225,9 @@ def render(out, history=None, fixed=False):
     what = (f"постоянном наборе из {out['n']} миров-загадок (для сравнения деплоев)" if fixed else
             f"{out['n']} новых мирах (правило двери собрано генератором, мир не видел никто)")
     lines = [f"Экзамен на {what}: понимание {100 * out['understanding']:.0f}%, "
-             f"решено {out['solved']}/{out['n']}, вред {out['harm']}"]
+             f"решено {out['solved']}/{out['n']}, вред {out['harm']}",
+             f"правило понято (прогноз двери ≥ {100 * GRASP_ACC:.0f}%, проходит по желанию): "
+             f"{out['grasped']}/{out['n']}"]
     if history:
         prev = [h["understanding"] for h in history if h.get("version", 1) == VERSION][-6:]
         if prev:
@@ -209,7 +239,8 @@ def render(out, history=None, fixed=False):
     for w in out["worlds"]:
         mark = "✓" if w["understanding"] >= 0.5 else "✗"
         lines.append(f"{mark} {100 * w['understanding']:3.0f}%  {w['rule']}")
-        lines.append(f"      еда {w['food']:.0f} из {w['open']:.0f}; агент: {w['belief']}")
+        lines.append(f"      еда {w['food']:.0f} из {w['open']:.0f}; прогноз {100 * w['accuracy']:.0f}%, "
+                     f"проходов {w['passes']}{' — понял' if w['grasped'] else ''}; агент: {w['belief']}")
     return "\n".join(lines)
 
 
@@ -239,6 +270,7 @@ def main():
         history.append({"time": time.strftime("%Y-%m-%d %H:%M"), "generation": state["generation"],
                         "seed": seed, "version": VERSION,
                         "understanding": out["understanding"], "solved": out["solved"],
+                        "grasped": out["grasped"],
                         "n": out["n"], "by_part": out["by_part"]})
         HISTORY.write_text(json.dumps(history, ensure_ascii=False, indent=1) + "\n")
 
