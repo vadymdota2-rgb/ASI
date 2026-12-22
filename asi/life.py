@@ -72,6 +72,12 @@ class Life:
         life = cls(d["base"], d["born"])
         life.day, life.steps, life.talks = d["day"], d["steps"], d.get("talks", 0)
         life.level, life.streak = d.get("level", 1), d.get("streak", 0)
+        if "streak" not in d:                    # жизнь до учебного плана: счёт из дневника
+            for x in reversed(d["journal"]):
+                if not x["grasped"]:
+                    break
+                life.streak += 1
+            life.streak = min(life.streak, C.PROMOTE - 1)
         life.lex = Lexicon.from_json(d["lexicon"])
         life.memory = RuleMemory.from_json(d["memory"])
         life.journal, life.today = d["journal"], d["today"]

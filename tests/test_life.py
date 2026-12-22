@@ -48,6 +48,16 @@ class TestLife(unittest.TestCase):
             self.assertEqual(d1["harm"] + d2["harm"], 0)
             json.dumps(life.to_json())                                  # только JSON
 
+    def test_old_state_keeps_streak(self):
+        life = Life(5)
+        life.live_day(steps=600)
+        d = life.to_json()
+        for k in ("level", "streak"):
+            d.pop(k)
+        old = Life.from_json(d)
+        self.assertEqual(old.level, 1)
+        self.assertEqual(old.streak, int(life.journal[-1]["grasped"]))
+
     def test_day_text(self):
         life = Life(5)
         d = life.live_day(steps=600)
