@@ -517,6 +517,91 @@ PyObject *py_scan(PyObject *, PyObject *args) {
 }
 
 
+struct Ev { long long x, age, k; };
+
+// события плана: их не больше slots (≤ 3) и ещё одно на время вставки — без кучи
+struct EvList {
+    static const int CAP = 4;
+    Ev e[CAP];
+    int n = 0;
+    size_t size() const { return (size_t)n; }
+    bool empty() const { return n == 0; }
+    const Ev *begin() const { return e; }
+    const Ev *end() const { return e + n; }
+    const Ev &operator[](size_t i) const { return e[i]; }
+    bool push_back(const Ev &v) { if (n >= CAP) return false; e[n++] = v; return true; }
+    bool push_front(const Ev &v) {
+        if (n >= CAP) return false;
+        for (int i = n; i > 0; --i) e[i] = e[i - 1];
+        e[0] = v;
+        ++n;
+        return true;
+    }
+    void truncate(long long k) { if (n > k) n = (int)k; }
+    bool operator==(const EvList &o) const {
+        if (n != o.n) return false;
+        for (int i = 0; i < n; ++i)
+            if (e[i].x != o.e[i].x || e[i].age != o.e[i].age || e[i].k != o.e[i].k) return false;
+        return true;
+    }
+};
+
+inline uint64_t mix64(uint64_t h, uint64_t v) {      // splitmix64 поверх накопленного
+    h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    h ^= h >> 30; h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27; h *= 0x94d049bb133111ebULL;
+    return h ^ (h >> 31);
+}
+
+// Вид двери во времени (ядро tview): last — копия «когда что было» (её дополняют план
+// и след), counts — копия счёта или nullptr. 1 — готово, 0 — вне рамок (считает Python)
+int tview_core(const Model &fm, const Model &am, const double *w, PyObject *inv, long long now,
+               long long d, long long dist_s, long long n_t, KV &last, bool has_came, long long came,
+               KV *counts, const EvList &ev, bool grammar, long long me, long long max_wait,
+               bool skip, int *mode, long long *cost, double *p, bool *u, double *raw) {
+    if (has_came) put(&last, came, now + dist_s - 1);   // на эту клетку план вступил шаг назад
+    if (!ev.empty() && grammar) {                 // несколько событий, новые первыми
+        if (!counts) return 0;
+        bool has_prev = false;
+        long long prev = 0;
+        for (auto &e : ev) {
+            long long v = now + dist_s - e.age - 1;
+            if (has_prev && v >= prev) v = prev - 1;
+            put(&last, e.x, v);
+            prev = v;
+            has_prev = true;
+            put(counts, e.x, lookup(counts, true, e.x, 0) + e.k);
+        }
+    } else if (!ev.empty()) {
+        put(&last, ev[0].x, now + dist_s - ev[0].age - 1);
+    }
+    Ctx base;
+    base.t = now + d - 1;
+    base.tries = n_t;
+    base.me = me;
+    base.inv = inv;
+    base.last = &last;
+    base.counts = counts;
+    *mode = 0;
+    *cost = 0;
+    for (long long wt = 0; wt <= max_wait; ++wt) {
+        Ctx c = base;
+        c.t = base.t + wt;
+        if (!predict(fm, c, skip, p, u)) return 0;
+        if (*p > 0.5) { *mode = 1; *cost = wt; break; }
+        if (1 <= wt && wt <= 3 && n_t) {
+            c.tries = n_t + wt;
+            if (!predict(fm, c, skip, p, u)) return 0;
+            if (*p > 0.5) { *mode = 2; *cost = wt; break; }
+        }
+    }
+    Ctx c = base;
+    c.t = base.t + *cost;
+    c.tries = n_t + (*mode == 2 ? *cost : 0);
+    if (!predict(fm, c, skip, p, u) || !gain_of(am, w, c, raw)) return 0;
+    return 1;
+}
+
 // tview(fast, all, веса, inv, now, d, dist_s, n_t, last_on, came, counts, ev, grammar, me,
 //       max_wait, skip) -> (режим, цена, p, unsure, raw) или None (тогда считает Python).
 // Всё, что делает CausalAgent._timed_view до «честности опытов», одним вызовом: контекст
@@ -541,62 +626,32 @@ PyObject *py_tview(PyObject *, PyObject *args) {
     KV last, counts;
     if (!to_kv(plast, &last)) return fail();
     if (pcounts != Py_None && !to_kv(pcounts, &counts)) return fail();
-    if (pcame != Py_None) {                       // на эту клетку план вступил шаг назад
-        long long cm;
-        if (!get_ll(pcame, &cm)) return fail();
-        put(&last, cm, now + dist_s - 1);
-    }
-    if (pev != Py_None && grammar) {              // несколько событий, новые первыми
-        if (pcounts == Py_None) return fail();
-        bool has_prev = false;
-        long long prev = 0;
+    long long cm = 0;
+    if (pcame != Py_None && !get_ll(pcame, &cm)) return fail();
+    EvList ev;
+    if (pev != Py_None && grammar) {
         for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(pev); ++i) {
             PyObject *e = PyTuple_GET_ITEM(pev, i);
-            long long x, age, k;
-            if (!PyTuple_Check(e) || PyTuple_GET_SIZE(e) != 3 || !get_ll(PyTuple_GET_ITEM(e, 0), &x)
-                || !get_ll(PyTuple_GET_ITEM(e, 1), &age) || !get_ll(PyTuple_GET_ITEM(e, 2), &k))
+            Ev v;
+            if (!PyTuple_Check(e) || PyTuple_GET_SIZE(e) != 3 || !get_ll(PyTuple_GET_ITEM(e, 0), &v.x)
+                || !get_ll(PyTuple_GET_ITEM(e, 1), &v.age) || !get_ll(PyTuple_GET_ITEM(e, 2), &v.k)
+                || !ev.push_back(v))
                 return fail();
-            long long v = now + dist_s - age - 1;
-            if (has_prev && v >= prev) v = prev - 1;
-            put(&last, x, v);
-            prev = v;
-            has_prev = true;
-            put(&counts, x, lookup(&counts, true, x, 0) + k);
         }
     } else if (pev != Py_None) {
-        long long x, age;
-        if (PyTuple_GET_SIZE(pev) != 2 || !get_ll(PyTuple_GET_ITEM(pev, 0), &x)
-            || !get_ll(PyTuple_GET_ITEM(pev, 1), &age))
+        Ev v{0, 0, 0};
+        if (PyTuple_GET_SIZE(pev) != 2 || !get_ll(PyTuple_GET_ITEM(pev, 0), &v.x)
+            || !get_ll(PyTuple_GET_ITEM(pev, 1), &v.age))
             return fail();
-        put(&last, x, now + dist_s - age - 1);
+        ev.push_back(v);
     }
-    Ctx base;
-    base.t = now + d - 1;
-    base.tries = n_t;
-    base.me = me;
-    base.inv = inv;
-    base.last = &last;
-    base.counts = pcounts == Py_None ? nullptr : &counts;
-    int mode = 0;
-    long long cost = 0;
-    double p;
+    int mode;
+    long long cost;
+    double p, raw;
     bool u;
-    for (long long w = 0; w <= max_wait; ++w) {
-        Ctx c = base;
-        c.t = base.t + w;
-        if (!predict(*fm, c, skip, &p, &u)) return fail();
-        if (p > 0.5) { mode = 1; cost = w; break; }
-        if (1 <= w && w <= 3 && n_t) {
-            c.tries = n_t + w;
-            if (!predict(*fm, c, skip, &p, &u)) return fail();
-            if (p > 0.5) { mode = 2; cost = w; break; }
-        }
-    }
-    Ctx c = base;
-    c.t = base.t + cost;
-    c.tries = n_t + (mode == 2 ? cost : 0);
-    double raw;
-    if (!predict(*fm, c, skip, &p, &u) || !gain_of(*am, (const double *)PyBytes_AS_STRING(wb), c, &raw))
+    if (!tview_core(*fm, *am, (const double *)PyBytes_AS_STRING(wb), inv, now, d, dist_s, n_t, last,
+                    pcame != Py_None, cm, pcounts == Py_None ? nullptr : &counts, ev, grammar, me,
+                    max_wait, skip, &mode, &cost, &p, &u, &raw))
         return fail();
     return Py_BuildValue("(iLdOd)", mode, cost, p, u ? Py_True : Py_False, raw);
 }
@@ -609,34 +664,68 @@ PyObject *py_tview(PyObject *, PyObject *args) {
 // простой клетки, что будет в руках), спрашиваются у Python один раз и запоминаются —
 // в том же порядке, что и в Python-версии (это важно: так же создаются модели клеток).
 
-struct Ev { long long x, age, k; };
-
 struct State {
     long long x, y;
     int inv;
     std::vector<std::pair<long long, long long>> taken;   // клетка -> что в ней теперь
-    std::vector<Ev> ev;
+    EvList ev;
     bool broke = false;                                   // по пути закрыл открытую дверь
+    bool operator==(const State &o) const {
+        return x == o.x && y == o.y && inv == o.inv && broke == o.broke && taken == o.taken && ev == o.ev;
+    }
+    uint64_t hash() const {
+        uint64_t h = mix64(mix64(mix64(0, (uint64_t)x), (uint64_t)y), (uint64_t)inv * 2 + broke);
+        for (auto &t : taken) h = mix64(mix64(h, (uint64_t)t.first), (uint64_t)t.second);
+        h = mix64(h, (uint64_t)ev.size());
+        for (auto &e : ev) h = mix64(mix64(mix64(h, (uint64_t)e.x), (uint64_t)e.age), (uint64_t)e.k);
+        return h;
+    }
 };
 
 long long pkey(long long x, long long y) { return (x + (1LL << 20)) * (1LL << 21) + (y + (1LL << 20)); }
 
-std::string skey(const State &s) {
-    // сразу в строку нужного размера: без промежуточного вектора (одно выделение памяти)
-    size_t n = 6 + 2 * s.taken.size() + 3 * s.ev.size();
-    std::string k(n * sizeof(long long), '\0');
-    long long *v = (long long *)&k[0];
-    *v++ = s.x; *v++ = s.y; *v++ = (long long)s.inv;
-    *v++ = (long long)s.taken.size(); *v++ = (long long)s.ev.size(); *v++ = s.broke;
-    for (auto &t : s.taken) { *v++ = t.first; *v++ = t.second; }
-    for (auto &e : s.ev) { *v++ = e.x; *v++ = e.age; *v++ = e.k; }
-    return k;
-}
-
 struct PType { bool allowed, timed; double r, nov; };
 
+// ключ вида двери, как в Python: (t, inv, ds, ev, came) — без строк и кучи
+struct TKey {
+    long long v[6 + 3 * EvList::CAP];
+    int n;
+    bool operator==(const TKey &o) const {
+        return n == o.n && std::equal(v, v + n, o.v);
+    }
+};
+struct TKeyHash {
+    size_t operator()(const TKey &k) const {
+        uint64_t h = 0;
+        for (int i = 0; i < k.n; ++i) h = mix64(h, (uint64_t)k.v[i]);
+        return (size_t)h;
+    }
+};
+
+bool get_d(PyObject *o, double *v) {
+    *v = PyFloat_AsDouble(o);
+    return !(*v == -1.0 && PyErr_Occurred());
+}
+
+
+// Что нужно ядру tview для клетки типа t с этим в руках (спрашивается у Python раз за шаг):
+// модели, веса, номер попытки, счёт, честность опытов, «события ли», нужны ли биты и
+// добавка «новизна типа + перепроверка» — всё, что внутри шага не меняется
+struct TConst {
+    PyObject *keep = nullptr;                    // кортеж ответа: держит модели и веса живыми
+    const Model *fm = nullptr, *am = nullptr;
+    const double *w = nullptr;
+    long long n_t = 0;
+    bool has_counts = false, skip = false, events = false, need = false;
+    KV counts;
+    double eff = 1.0, extra = 0.0;
+};
+
 struct Search {
-    PyObject *ptype_cb, *sview_cb, *tview_cb, *effect_cb;
+    PyObject *ptype_cb, *sview_cb, *tview_cb, *effect_cb, *tconst_cb = nullptr;
+    std::unordered_map<long long, TConst> tconsts;     // (t, inv) -> TConst (keep == nullptr: Python)
+    KV last_on;
+    bool has_last_on = false;
     std::unordered_map<long long, long long> grid;     // клетка -> тип (нет ключа — неизвестно)
     std::unordered_map<long long, double> mrew;        // награда клетки (доля от лучшей)
     std::unordered_map<long long, long long> seen;
@@ -644,12 +733,47 @@ struct Search {
     PyObject *inv_ids = nullptr;                       // frozenset -> номер
     std::unordered_map<long long, PType> ptypes;
     std::unordered_map<long long, std::array<double, 3>> scache;              // (t, inv)
-    std::unordered_map<std::string, std::array<double, 6>> tcache;
+    std::unordered_map<TKey, std::array<double, 6>, TKeyHash> tcache;
     std::unordered_map<long long, int> ecache;                                // (t, inv) -> inv
     std::unordered_map<long long, std::pair<bool, long long>> diff;           // (inv, ninv)
     ~Search() {
         for (auto o : invs) Py_DECREF(o);
+        for (auto &kv : tconsts) Py_XDECREF(kv.second.keep);
         Py_XDECREF(inv_ids);
+    }
+    // TConst для (t, inv); nullptr — эту клетку считает Python (или ошибка: см. PyErr)
+    const TConst *tconst(long long t, int inv) {
+        long long key = t * 1000003LL + inv;
+        auto it = tconsts.find(key);
+        if (it != tconsts.end()) return it->second.keep ? &it->second : nullptr;
+        TConst tc;
+        if (tconst_cb && has_last_on) {
+            PyObject *r = PyObject_CallFunction(tconst_cb, "LO", t, invs[inv]);
+            if (!r) return nullptr;
+            bool ok = false;
+            if (r != Py_None && PyTuple_Check(r) && PyTuple_GET_SIZE(r) == 10) {
+                PyObject *wb = PyTuple_GET_ITEM(r, 2), *pc = PyTuple_GET_ITEM(r, 4);
+                tc.fm = (Model *)PyCapsule_GetPointer(PyTuple_GET_ITEM(r, 0), "asi.plan");
+                tc.am = tc.fm ? (Model *)PyCapsule_GetPointer(PyTuple_GET_ITEM(r, 1), "asi.plan") : nullptr;
+                ok = tc.am && PyBytes_Check(wb)
+                     && (size_t)PyBytes_GET_SIZE(wb) == tc.am->hyps.size() * sizeof(double)
+                     && get_ll(PyTuple_GET_ITEM(r, 3), &tc.n_t)
+                     && (pc == Py_None || (PyDict_Check(pc) && to_kv(pc, &tc.counts)))
+                     && get_d(PyTuple_GET_ITEM(r, 6), &tc.eff) && get_d(PyTuple_GET_ITEM(r, 9), &tc.extra);
+                if (ok) {
+                    tc.w = (const double *)PyBytes_AS_STRING(wb);
+                    tc.has_counts = pc != Py_None;
+                    tc.skip = PyObject_IsTrue(PyTuple_GET_ITEM(r, 5));
+                    tc.events = PyObject_IsTrue(PyTuple_GET_ITEM(r, 7));
+                    tc.need = PyObject_IsTrue(PyTuple_GET_ITEM(r, 8));
+                }
+            }
+            if (PyErr_Occurred()) { Py_DECREF(r); return nullptr; }
+            if (ok) tc.keep = r;
+            else Py_DECREF(r);
+        }
+        auto ins = tconsts.emplace(key, std::move(tc)).first;
+        return ins->second.keep ? &ins->second : nullptr;
     }
     int intern(PyObject *inv) {
         PyObject *id = PyDict_GetItemWithError(inv_ids, inv);
@@ -679,7 +803,7 @@ bool fill_grid(PyObject *d, std::unordered_map<long long, long long> &g, bool no
     return true;
 }
 
-PyObject *ev_tuple(const std::vector<Ev> &ev, bool grammar) {
+PyObject *ev_tuple(const EvList &ev, bool grammar) {
     if (ev.empty()) Py_RETURN_NONE;
     if (!grammar) return Py_BuildValue("(LL)", ev[0].x, ev[0].age);
     PyObject *t = PyTuple_New((Py_ssize_t)ev.size());
@@ -692,26 +816,47 @@ PyObject *ev_tuple(const std::vector<Ev> &ev, bool grammar) {
     return t;
 }
 
-bool get_d(PyObject *o, double *v) {
-    *v = PyFloat_AsDouble(o);
-    return !(*v == -1.0 && PyErr_Occurred());
-}
-
 // search(x, y, inv, view, map, reward_at, top, seen, now, stale, horizon, think, trail, drop,
 //        drop_here, grammar, compose, max_wait, slots, count, stay, trig, breakers,
-//        ptype, sview, tview, effect) -> байты кандидатов (по 15 чисел double;
-//        последнее — 1, если путь наступил на клетку из breakers: закрыл открытую дверь)
+//        ptype, sview, tview, effect[, ev0, tconst, last_on, curve, stale_n]) -> байты
+//        кандидатов (по 15 чисел double; последнее — 1, если путь наступил на клетку из
+//        breakers: закрыл открытую дверь).
+//        ev0 — события в начале плана (настоящие недавние нажатия: (x, age, 0)) или None;
+//        tconst(t, inv) — постоянные клетки с правилом во времени (см. TConst) или None:
+//        тогда вид двери считается здесь же, без вызова tview (last_on — память событий);
+//        curve — выученный интерес к месту по корзинам перерыва (revisit.py) или None:
+//        «когда видел» переводится здесь, как Revisit.seen_for_plan (stale_n — stale)
 PyObject *py_search(PyObject *, PyObject *args) {
     long long x0, y0, top, now, horizon, think, max_wait, slots, count_max, stay;
     double stale_k;
     int trail, drop, drop_here, grammar, compose;
-    PyObject *inv0, *view, *mp, *rat, *seen, *trig, *brk;
+    PyObject *inv0, *view, *mp, *rat, *seen, *trig, *brk, *ev0 = Py_None, *tc = Py_None,
+             *plast = Py_None, *curve = Py_None;
+    double stale_n = 0.0;
     Search S;
-    if (!PyArg_ParseTuple(args, "LLOOOOLOLdLLpppppLLLLOOOOOO", &x0, &y0, &inv0, &view, &mp, &rat, &top,
-                          &seen, &now, &stale_k, &horizon, &think, &trail, &drop, &drop_here, &grammar,
-                          &compose, &max_wait, &slots, &count_max, &stay, &trig, &brk, &S.ptype_cb,
-                          &S.sview_cb, &S.tview_cb, &S.effect_cb))
+    if (!PyArg_ParseTuple(args, "LLOOOOLOLdLLpppppLLLLOOOOOO|OOOOd", &x0, &y0, &inv0, &view, &mp, &rat,
+                          &top, &seen, &now, &stale_k, &horizon, &think, &trail, &drop, &drop_here,
+                          &grammar, &compose, &max_wait, &slots, &count_max, &stay, &trig, &brk,
+                          &S.ptype_cb, &S.sview_cb, &S.tview_cb, &S.effect_cb, &ev0, &tc, &plast, &curve,
+                          &stale_n))
         return nullptr;
+    if (tc != Py_None) {
+        if (!PyDict_Check(plast)) { PyErr_SetString(PyExc_TypeError, "search: last_on"); return nullptr; }
+        S.tconst_cb = tc;
+        S.has_last_on = to_kv(plast, &S.last_on);   // нечисловые ключи — tview через Python
+    }
+    std::vector<double> cv;
+    if (curve != Py_None) {
+        PyObject *seq = PySequence_Fast(curve, "search: curve");
+        if (!seq) return nullptr;
+        for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(seq); ++i) {
+            double v;
+            if (!get_d(PySequence_Fast_GET_ITEM(seq, i), &v)) { Py_DECREF(seq); return nullptr; }
+            cv.push_back(v);
+        }
+        Py_DECREF(seq);
+        if (cv.empty()) { PyErr_SetString(PyExc_ValueError, "search: curve"); return nullptr; }
+    }
     if (!PyDict_Check(view) || !PyDict_Check(mp) || !PyDict_Check(rat) || !PyDict_Check(seen)
         || !PyAnySet_Check(trig) || !PyAnySet_Check(brk) || !PyAnySet_Check(inv0)) {
         PyErr_SetString(PyExc_TypeError, "search: неверные типы");
@@ -731,6 +876,13 @@ PyObject *py_search(PyObject *, PyObject *args) {
             return nullptr;
         }
         for (auto &kv : r) S.mrew[kv.first] = top ? (double)kv.second / (double)top : 0.0;
+        if (!cv.empty())                           // как Revisit.seen_for_plan
+            for (auto &kv : S.seen) {
+                long long g = now - kv.second;
+                if (g < 2) continue;
+                long long b = std::min((long long)cv.size() - 1, (long long)(63 - __builtin_clzll((unsigned long long)g)));
+                kv.second = now - (long long)std::nearbyint(cv[(size_t)b] * stale_n);
+            }
     }
     std::vector<long long> trig_v, brk_v;
     for (auto pr : {std::make_pair(trig, &trig_v), std::make_pair(brk, &brk_v)}) {
@@ -753,7 +905,15 @@ PyObject *py_search(PyObject *, PyObject *args) {
     std::deque<State> states;                      // deque: ссылки живут, пока он растёт
     std::vector<long long> dist;
     std::vector<int> first;                        // -1 — ещё ни одного шага
-    std::unordered_map<std::string, int> index;
+    // состояние -> номер: хеш -> первый номер, дальше цепочка (одинаковый хеш — сравнить)
+    std::unordered_map<uint64_t, int> index;
+    std::vector<int> chain;
+    auto known = [&](const State &n, uint64_t h) {
+        auto it = index.find(h);
+        for (int i = it == index.end() ? -1 : it->second; i >= 0; i = chain[(size_t)i])
+            if (states[(size_t)i] == n) return true;
+        return false;
+    };
     std::deque<int> q;
     std::vector<double> cand;
     auto add_cand = [&](std::initializer_list<double> v) { cand.insert(cand.end(), v); };
@@ -762,7 +922,23 @@ PyObject *py_search(PyObject *, PyObject *args) {
     st.x = x0; st.y = y0;
     st.inv = S.intern(inv0);
     if (st.inv < 0) return nullptr;
-    index[skey(st)] = 0;
+    if (ev0 != Py_None) {                          // план начинается с настоящей памяти
+        if (!grammar || !PyTuple_Check(ev0)) { PyErr_SetString(PyExc_TypeError, "search: ev0"); return nullptr; }
+        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(ev0); ++i) {
+            PyObject *e = PyTuple_GET_ITEM(ev0, i);
+            Ev v;
+            if (!PyTuple_Check(e) || PyTuple_GET_SIZE(e) != 3 || !get_ll(PyTuple_GET_ITEM(e, 0), &v.x)
+                || !get_ll(PyTuple_GET_ITEM(e, 1), &v.age) || !get_ll(PyTuple_GET_ITEM(e, 2), &v.k)) {
+                if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "search: ev0");
+                return nullptr;
+            }
+            if (!st.ev.push_back(v)) { PyErr_SetString(PyExc_ValueError, "search: ev0"); return nullptr; }
+        }
+        if ((long long)st.ev.size() > slots) { PyErr_SetString(PyExc_ValueError, "search: ev0 > slots"); return nullptr; }
+    }
+    if (slots < 0 || slots >= EvList::CAP) { PyErr_SetString(PyExc_ValueError, "search: slots"); return nullptr; }
+    index[st.hash()] = 0;
+    chain.push_back(-1);
     states.push_back(st); dist.push_back(0); first.push_back(-1);
     q.push_back(0);
     const int DX[4] = {-1, 1, 0, 0}, DY[4] = {0, 0, -1, 1};
@@ -818,12 +994,38 @@ PyObject *py_search(PyObject *, PyObject *args) {
             double pm, unsure, ig, raw = 0.0;
             if (ptp.timed) {
                 // ключ, как в Python: (t, inv, ds, ev, came) — клетка и taken в нём не участвуют
-                std::vector<long long> kv;
-                kv.reserve(6 + 3 * s.ev.size());
-                kv.insert(kv.end(), {t, (long long)s.inv, ds, has_came ? 1 : 0, came, (long long)s.ev.size()});
-                for (auto &e : s.ev) { kv.push_back(e.x); kv.push_back(e.age); kv.push_back(e.k); }
-                std::string key((const char *)kv.data(), kv.size() * sizeof(long long));
+                TKey key;
+                {
+                    long long *v = key.v;
+                    *v++ = t; *v++ = (long long)s.inv; *v++ = ds; *v++ = has_came ? 1 : 0; *v++ = came;
+                    *v++ = (long long)s.ev.size();
+                    for (auto &e : s.ev) { *v++ = e.x; *v++ = e.age; *v++ = e.k; }
+                    key.n = (int)(v - key.v);
+                }
                 auto ti = S.tcache.find(key);
+                if (ti == S.tcache.end()) {
+                    const TConst *tcv = S.tconst(t, s.inv);
+                    if (!tcv && PyErr_Occurred()) return nullptr;
+                    if (tcv) {                         // всё здесь: как tview + _timed_tail
+                        KV last = S.last_on, counts = tcv->counts;
+                        int mode;
+                        long long cost;
+                        double p, raw;
+                        bool u;
+                        if (tview_core(*tcv->fm, *tcv->am, tcv->w, S.invs[s.inv], now, ds + 1, ds, tcv->n_t,
+                                       last, has_came, came, tcv->has_counts ? &counts : nullptr, s.ev,
+                                       grammar, t, max_wait, tcv->skip, &mode, &cost, &p, &u, &raw)) {
+                            double real = raw * tcv->eff;
+                            bool uns = tcv->events ? real > 0.05 : u;
+                            double ig = tcv->need ? real : 0.0;
+                            if (tcv->need) ig += tcv->extra;
+                            ti = S.tcache.emplace(key, std::array<double, 6>{(double)mode, (double)cost, p,
+                                                                             uns ? 1.0 : 0.0, raw, ig}).first;
+                        } else if (PyErr_Occurred()) {
+                            return nullptr;
+                        }
+                    }
+                }
                 if (ti == S.tcache.end()) {
                     PyObject *evo = ev_tuple(s.ev, grammar);
                     if (!evo) return nullptr;
@@ -881,18 +1083,18 @@ PyObject *py_search(PyObject *, PyObject *args) {
                     ei = S.ecache.emplace(ek, id).first;
                 }
                 int ninv = ei->second;
-                std::vector<Ev> nev;
-                nev.reserve(s.ev.size() + 1);
+                EvList nev;
                 if (grammar) {
                     long long again = 0;
                     bool tt = in_trig(t);
                     for (auto &e : s.ev) {
                         if (e.x == t && tt) { again = e.k; continue; }
                         if (e.age + d - ds <= max_wait) nev.push_back({e.x, e.age + d - ds, e.k});
-                        else if (compose) nev.push_back({e.x, max_wait + 1, e.k});
+                        // настоящее (k = 0) состарилось — дальше точнее память last_on
+                        else if (compose && e.k > 0) nev.push_back({e.x, max_wait + 1, e.k});
                     }
-                    if (tt) nev.insert(nev.begin(), Ev{t, 0, std::min(count_max, again + 1)});
-                    if ((long long)nev.size() > slots) nev.resize((size_t)slots);
+                    if (tt) nev.push_front(Ev{t, 0, std::min(count_max, again + 1)});
+                    nev.truncate(slots);
                 } else if (in_trig(t)) {
                     nev.push_back({t, 0, 0});
                 } else if (!s.ev.empty() && s.ev[0].age + d - ds <= max_wait) {
@@ -925,7 +1127,7 @@ PyObject *py_search(PyObject *, PyObject *args) {
                     di = S.diff.emplace(dk, std::make_pair(g, have ? lmin : -1)).first;
                 }
                 State ns;
-                ns.x = px; ns.y = py; ns.inv = ninv; ns.ev = std::move(nev);
+                ns.x = px; ns.y = py; ns.inv = ninv; ns.ev = nev;
                 ns.broke = s.broke || in_brk(t);
                 ns.taken = s.taken;
                 if (di->second.first) {
@@ -941,12 +1143,17 @@ PyObject *py_search(PyObject *, PyObject *args) {
                 }
                 auto se = S.seen.find(pk);
                 stale = std::min(1.0, (double)(now - (se == S.seen.end() ? 0 : se->second)) / stale_k);
-                if (ds < horizon && !(think && (long long)index.size() >= think)
-                    && index.emplace(skey(ns), (int)states.size()).second) {
-                    states.push_back(std::move(ns));
-                    dist.push_back(d);
-                    first.push_back((int)fa);
-                    q.push_back((int)states.size() - 1);
+                if (ds < horizon && !(think && (long long)states.size() >= think)) {
+                    uint64_t h = ns.hash();
+                    if (!known(ns, h)) {
+                        auto ins = index.emplace(h, (int)states.size());
+                        chain.push_back(ins.second ? -1 : ins.first->second);
+                        if (!ins.second) ins.first->second = (int)states.size();
+                        states.push_back(std::move(ns));
+                        dist.push_back(d);
+                        first.push_back((int)fa);
+                        q.push_back((int)states.size() - 1);
+                    }
                 }
             }
             add_cand({(double)fa, (double)d, ptp.r, unsure, 0.0, stale, m, ig, ptp.nov, pm, (double)t, raw,

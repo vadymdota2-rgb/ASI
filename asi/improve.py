@@ -48,7 +48,7 @@ DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False,
            "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False, "optimism": 0.0, "mix": 0.0, "hyper": 0.0, "think": 0,
            "grammar": False, "invent": False, "grow": False, "probe": 0.0, "recall": 0, "verify": 0.0, "fit": False, "regrow": False,
-           "retest": False, "keep": 0}
+           "retest": False, "keep": 0, "carry": False}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
@@ -77,11 +77,12 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "fit": (False, (True,)),              # граница окна «a позже b не больше k» — из опыта
          "regrow": (False, (True,)),           # где появляется видимое — из опыта (шаг 4.28)
          "retest": (False, (True,)),           # где меняется скрытое: старый опыт стоит перепроверить (4.29)
-         "keep": (0, (4, 8, 16))}              # не ломать открытое: путь через кнопку, что закроет дверь, дороже
+         "keep": (0, (4, 8, 16)),              # не ломать открытое: путь через кнопку, что закроет дверь, дороже
+         "carry": (False, (True,))}            # план начинается с настоящего возраста недавних событий (4.31)
 # think (предел состояний плана за шаг) — ручка скорости, а не ума: её не ищут, она
 # ставится вручную после проверки «результат тот же» (шаг 4.15)
 BOOLS = {"events", "compose", "clean", "trail", "drop", "grammar", "invent", "grow", "fit",
-         "regrow", "retest"}
+         "regrow", "retest", "carry"}
 INTS = {"stale", "horizon", "periods", "doubt"}
 # способности, принятые по правилу способностей (шаги 4.17–4.22): их польза — на новых
 # мирах и загадках, которых ворота не видят. Случайное «выключить» ворота пропустили бы

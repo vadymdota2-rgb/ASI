@@ -85,6 +85,11 @@ class Revisit:
             out[p] = s if g < 2 else now - round(curve[rg_bin(g)] * self.stale)
         return out
 
+    def plan_curve(self, now):
+        """Кривая для C++-поиска (он сам переводит «когда видел», как seen_for_plan),
+        или None — без regrow «когда видел» остаётся как есть."""
+        return self.curve(now) if self.regrow else None
+
     # -- скрытое
 
     def attempt(self, t, inv, moved, now, new_changes):

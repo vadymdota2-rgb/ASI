@@ -52,7 +52,7 @@ class CausalAgent:
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, fit=False,
-                 regrow=False, retest=False, keep=0, constitution=True):
+                 regrow=False, retest=False, keep=0, carry=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -139,6 +139,7 @@ class CausalAgent:
         self.items = set()
         self.explore, self.experiment = explore, experiment
         self.discount, self.stale = discount, stale
+        self._pow = np.ones(0)                  # discount ** d по d (таблица, растёт по нужде)
         # любопытство ко времени (revisit.py): где появляется видимое (regrow, шаг 4.28)
         # и где меняется скрытое (retest, шаг 4.29) — из опыта, а не по догадке
         self.revisit = Revisit(stale, regrow, retest)
@@ -148,6 +149,14 @@ class CausalAgent:
         # Без этого агент мимоходом топтал кнопку по пути к еде и перед каждым
         # возвращением повторял ритуал (в мирах с промежутком — больше чем через раз)
         self.keep, self.outcomes, self.hits = keep, defaultdict(set), defaultdict(float)
+        # план с настоящей памятью (шаг 4.31): нажатие, сделанное шаг назад, план видел
+        # только как «когда-то» — его возраст в состоянии плана не жил. «Нажать и через
+        # 10 шагов проверить дверь» план мог задумать, лишь нажав кнопку заново у себя
+        # в голове; нажал по-настоящему — и следующий план снова начинался с нажатия.
+        # Агент качался «кнопка — шаг — кнопка» тысячи шагов (мир 7005). С carry план
+        # начинается с недавних событий (не старше max_wait) с их настоящим возрастом —
+        # только тех, чей возраст важен правилу (aged_in в act)
+        self.carry = carry
         self.constitution = constitution
         # формула решения: сумма слагаемых [коэффициент, [чувства]]; её может переписывать самоулучшение
         self.formula = formula if formula is not None else default_formula(explore, experiment)
@@ -291,6 +300,22 @@ class CausalAgent:
                     out.add(x)
         return out
 
+    def _far(self, d):
+        """discount ** d для целых d: таблица степеней вместо pow на тысячах целей
+        (те же самые числа: np.power от тех же аргументов)."""
+        n = int(d.max()) + 1 if len(d) else 1
+        if len(self._pow) < n:
+            self._pow = np.power(self.discount, np.arange(max(n, 2 * len(self._pow)), dtype=float))
+        return self._pow[d.astype(np.intp)]
+
+    def _recent(self, events):
+        """Настоящие недавние события плана: (x, возраст, 0), новые первыми. Возраст —
+        как у события, на которое план вступил: попытка через ds шагов увидит его
+        в момент last_on[x] (_timed_last). 0 нажатий в плане: счёт since их уже помнит."""
+        got = sorted((self.now - 1 - self.last_on[x], x) for x in events if x in self.last_on)
+        got = [(x, age, 0) for age, x in got if age <= self.max_wait][:self.slots]
+        return tuple(got) or None
+
     def act(self, obs):
         pos, inv0 = obs["pos"], obs["inventory"]
         self.now += 1
@@ -326,13 +351,33 @@ class CausalAgent:
                 return events_in(h[1]) | events_in(h[2])
             return set()
 
-        trig, suspect = set(), {}
+        # возраст события важен только частям «шаги после X» и «a позже b не больше k»:
+        # порядку и счёту хватает памяти last_on, возраст лишь множил бы состояния плана
+        def aged_in(h):
+            if not isinstance(h, tuple):
+                return set()
+            if h[0] == "since":
+                return {h[1]}
+            if h[0] == "prog" and h[1][0] == "dt":
+                return {x for x in h[1][1:] if x != "me"}
+            if h[0] == "and":
+                return aged_in(h[1]) | aged_in(h[2])
+            return set()
+
+        trig, suspect, aged = set(), {}, set()
+
+        def watch(h):
+            nonlocal trig, aged
+            trig |= events_in(h)
+            if self.carry:
+                aged |= aged_in(h)
+
         for t_, pt in self.pass_.items():
             if pt.timed:
-                trig |= events_in(pt.best())
+                watch(pt.best())
                 if self.optimism or self.mix:
                     for n, _ in pt.rivals(max(self.optimism, self.mix)):
-                        trig |= events_in(n)
+                        watch(n)
                 if t_ in self.doubted:
                     # при сомнении план помнит и событие лучшей гипотезы-события, даже
                     # если пока лидирует «не открывается»: иначе её нельзя даже проверить
@@ -340,21 +385,21 @@ class CausalAgent:
                            if events_in(n)]
                     if evh:
                         suspect[t_] = events_in(min(evh)[2])
-                        trig |= suspect[t_]
+                        watch(min(evh)[2])
         if self.probe:
             self.probing = set()
             for t_, pt in self.pass_.items():
                 if pt.timed and len(pt.hist) >= 3 and sum(m for _, m, _ in pt.hist) < 0.25 * len(pt.hist):
                     self.probing.add(t_)
                     for n, _ in pt.rivals(self.probe):
-                        trig |= events_in(n)
+                        watch(n)
         if self.grow:
             need = max((len(events_in(pt.best())) for pt in self.pass_.values() if pt.timed), default=0)
             if self.probing:
                 need = max(need, min(3, len(trig)))
             self.slots = 3 if need >= 3 else 2
-        seen = self.revisit.seen_for_plan(self.seen, self.now)
         breakers = self._breakers(inv0, trig) if self.keep else set()
+        ev0 = self._recent(aged) if self.carry and self.grammar else None
         if _nat.plan is not None:
             # тот же поиск на C++ (asi/native/plan.cpp); Python отвечает только на вопросы,
             # которые внутри шага не меняются, — по разу на каждый
@@ -375,15 +420,31 @@ class CausalAgent:
                 mode, *rest = self._timed_view(self.pass_[t], t, inv, ds + 1, ds, ev, suspect, came)
                 return ({"wait": 1, "push": 2}.get(mode, 0), *rest)
 
+            def tconst(t, inv):
+                # что для вида двери не меняется внутри шага: тогда C++ считает его сам,
+                # без вызова tview (сомнение и оптимизм/смесь — по-прежнему через Python)
+                if t in suspect or self.mix or self.optimism:
+                    return None
+                pt = self.pass_[t]
+                fast = pt.fast()
+                allm = pt.gain_model() if fast is not None else None
+                if allm is None:
+                    return None
+                extra = 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1)) + self.revisit.bits(t, inv, self.now)
+                return (fast, allm[0], allm[1], self.n[t], self.since[t] if self.grammar else None,
+                        pt.clean and not pt.timed, pt.efficiency(), pt.events, self._need_info, extra)
+
             buf = _nat.plan.search(pos[0], pos[1], inv0, obs["view"], self.map, self.reward_at, top,
-                                 seen, self.now, float(self.stale), self.horizon, self.think,
+                                 self.seen, self.now, float(self.stale), self.horizon, self.think,
                                  bool(self.trail), bool(self.drop), self.drops[0] > self.drops[1],
                                  bool(self.grammar), bool(self.compose), self.max_wait, self.slots,
                                  COUNT, STAY, frozenset(trig), frozenset(breakers),
-                                 ptype, sview, tview, self._effect)
+                                 ptype, sview, tview, self._effect, ev0, tconst, self.last_on,
+                                 self.revisit.plan_curve(self.now), float(self.revisit.stale))
             A = np.frombuffer(buf).reshape(-1, 15)     # только для чтения: копия не нужна
         else:
-            start = (pos, inv0, frozenset(), None, False)
+            seen = self.revisit.seen_for_plan(self.seen, self.now)
+            start = (pos, inv0, frozenset(), ev0, False)
             dist, first = {start: 0}, {start: None}
             q = deque([start])
             cand = []                                 # (действие, расстояние, R, U, F, S, M, I, N, P)
@@ -462,7 +523,7 @@ class CausalAgent:
                                     continue
                                 if age + d - ds <= self.max_wait:
                                     old.append((x, age + d - ds, k))
-                                elif self.compose:
+                                elif self.compose and k:   # настоящее (k = 0): точнее last_on
                                     old.append((x, self.max_wait + 1, k))
                             if t in trig:
                                 old.insert(0, (t, 0, min(COUNT, again + 1)))
@@ -493,10 +554,9 @@ class CausalAgent:
             A = np.array(cand, dtype=float).reshape(-1, 15)
         if len(A):
             feats = {"R": A[:, 2], "U": A[:, 3], "F": A[:, 4], "S": A[:, 5], "M": A[:, 6],
-                     "I": A[:, 7], "N": A[:, 8], "P": A[:, 9],
-                     "H": np.full(len(A), hunger), "Sat": np.full(len(A), 1.0 / hunger),
-                     "D": np.full(len(A), min(1.0, (self.now - self.last_food) / 300))}
-            far = self.discount ** (A[:, 1] + self.keep * A[:, 14]) if self.keep else self.discount ** A[:, 1]
+                     "I": A[:, 7], "N": A[:, 8], "P": A[:, 9],   # общие для всех целей — числа
+                     "H": hunger, "Sat": 1.0 / hunger, "D": min(1.0, (self.now - self.last_food) / 300)}
+            far = self._far(A[:, 1] + self.keep * A[:, 14] if self.keep else A[:, 1])
             if self.hyper:                        # вблизи — как было, вдали — гипербола
                 far = np.maximum(far, 1.0 / (1.0 + self.hyper * A[:, 1]))
             score = evaluate_formula(self.formula, feats, len(A)) * far

@@ -26,9 +26,11 @@ def default_formula(explore=0.35, experiment=0.6):
 
 
 def evaluate_formula(formula, feats, n):
+    """Ценность n целей. Чувство — массив (своё у каждой цели) или число (общее: голод);
+    умножение в том же порядке, что и раньше, так что результат тот же до бита."""
     out = np.zeros(n)
     for coef, factors in formula:
-        term = np.full(n, float(coef))
+        term = float(coef)
         for f in factors:
             term = term * feats[f]
         out += term
