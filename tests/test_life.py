@@ -27,7 +27,7 @@ class TestLife(unittest.TestCase):
             self.assertEqual(life.memory.worlds, 1)
             # день повторяется точно: тот же агент в том же месте с той же верой
             env, _, agent = life._world(life.today)
-            obs = W.live_heard(agent, env, 800, Lexicon(), life.vocab, random.Random(0))
+            obs = W.live_heard(agent, env, 800, Lexicon(), life.vocab(1), random.Random(0))
             m = life.mind()
             self.assertEqual(m.obs["pos"], obs["pos"])
             self.assertEqual(m.agent.pass_[exam.RIDDLE].best(), agent.pass_[exam.RIDDLE].best())

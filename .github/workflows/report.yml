@@ -37,7 +37,9 @@ jobs:
           python -m asi.transfer --families 4 --seed 3000 | tee transfer.txt
           # первые слова (путь к разговору, этап Я1): учитель называет вещи, потом команды в новом мире
           python -m asi.words --students 16 --seed 6000 | tee words.txt
-          { echo '```'; cat bench.txt; echo; cat arena.txt; echo; cat exam.txt; echo; cat transfer.txt; echo; cat words.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # учебный план: мир растёт вместе с агентом — до какого уровня дошли жизни за 20 дней
+          python -m asi.curriculum --lives 4 --days 20 --seed 7000 | tee curriculum.txt
+          { echo '```'; cat bench.txt; echo; cat arena.txt; echo; cat exam.txt; echo; cat transfer.txt; echo; cat words.txt; echo; cat curriculum.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: results
@@ -59,3 +61,4 @@ jobs:
           python bot/notify.py --text-file results/exam.txt --header "🧪 Экзамен: 16 миров-загадок (набор деплоев)"
           python bot/notify.py --text-file results/transfer.txt --header "🔁 Перенос: семьи миров (учится ли учиться)"
           python bot/notify.py --text-file results/words.txt --header "🗣 Первые слова: учитель, команды в новом мире"
+          python bot/notify.py --text-file results/curriculum.txt --header "📈 Учебный план: мир растёт вместе с агентом"

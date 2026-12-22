@@ -33,31 +33,45 @@ from .agents.causal import CausalAgent
 from .agents.grid import RIDDLE, TYPE_NAMES
 from .agents.memory import RuleMemory, lessons
 from .agents.words import Lexicon
+from . import curriculum as C
+from .agents.grid import KEY3
 from .talk import AI, Mind, config
 
 DAY = 4000                    # шагов в дне
-VERSION = 1
+VERSION = 2                   # 2 (шаг 4.36): уровень учебного плана
 
 
 class Life:
     def __init__(self, base, born=None):
         self.base, self.born = base, born or time.strftime("%Y-%m-%d")
         self.day, self.steps, self.talks = 0, 0, 0
+        self.level, self.streak = 1, 0          # учебный план (asi/curriculum.py)
         self.lex, self.memory = Lexicon(), RuleMemory()
-        self.vocab = W.vocabulary(False, None)
         self.journal, self.today = [], None
+
+    def vocab(self, level):
+        """Слова учителя на уровне: вещи, с зелёным ключом — и он, с событиями — глаголы."""
+        _, _, _, verbs, green = C.spec(level)
+        v = W.vocabulary(False, None)
+        if green:
+            v[KEY3] = TYPE_NAMES[KEY3]
+        if verbs:
+            v.update(W.EVENTS)
+        return v
 
     # -- сохранение
 
     def to_json(self):
         return {"version": VERSION, "base": self.base, "born": self.born, "day": self.day,
-                "steps": self.steps, "talks": self.talks, "lexicon": self.lex.to_json(),
+                "steps": self.steps, "talks": self.talks, "level": self.level,
+                "streak": self.streak, "lexicon": self.lex.to_json(),
                 "memory": self.memory.to_json(), "journal": self.journal, "today": self.today}
 
     @classmethod
     def from_json(cls, d):
         life = cls(d["base"], d["born"])
         life.day, life.steps, life.talks = d["day"], d["steps"], d.get("talks", 0)
+        life.level, life.streak = d.get("level", 1), d.get("streak", 0)
         life.lex = Lexicon.from_json(d["lexicon"])
         life.memory = RuleMemory.from_json(d["memory"])
         life.journal, life.today = d["journal"], d["today"]
@@ -77,7 +91,10 @@ class Life:
 
     def _world(self, today):
         """Мир и агент дня — как утром: (env, rule, agent)."""
-        env, rule = exam.world(today["world"])
+        if "level" in today:
+            env, rule = C.world(today["world"], today["level"])
+        else:                                    # день до учебного плана (версия 1)
+            env, rule = exam.world(today["world"])
         agent = CausalAgent(seed=today["world"], memory=RuleMemory.from_json(today["memory"]),
                             **today["cfg"])
         return env, rule, agent
@@ -85,29 +102,39 @@ class Life:
     def live_day(self, cfg=None, steps=None):
         cfg, steps = cfg or config(), steps or DAY
         self.day += 1
+        level = self.level
         today = {"day": self.day, "world": self.base * 1000 + self.day, "steps": steps,
-                 "memory": self.memory.to_json(), "cfg": cfg, "moves": []}
+                 "level": level, "memory": self.memory.to_json(), "cfg": cfg, "moves": []}
         env, rule, agent = self._world(today)
         before = set(self.lex.known())
         watch, seen = exam.grasp_watch(agent, env, steps)
         stats = Counter()
-        W.live_heard(agent, env, steps, self.lex, self.vocab,
-                     random.Random(today["world"] * 7 + 3), watch, stats)
+        W.live_heard(agent, env, steps, self.lex, self.vocab(level),
+                     random.Random(today["world"] * 7 + 3), watch, stats, verbs=C.spec(level)[3])
         learned = lessons(agent)
         self.memory.record(learned)
         known = self.lex.known()
         names = [self.lex.name(t) or "вещь без слова" for t in range(len(TYPE_NAMES))]
         tries, right, passes = seen
+        got = exam.grasped(seen)
+        self._advance(got)
         self.journal.append({
             "day": self.day, "date": time.strftime("%Y-%m-%d"), "world": today["world"],
+            "level": level, "next": self.level,
             "rule": exam.rule_text(rule),
             "belief": agent.pass_[RIDDLE].describe(names) if RIDDLE in agent.pass_ else "не пробовал",
-            "grasped": exam.grasped(seen), "accuracy": round(right / tries, 3) if tries else 0.0,
+            "grasped": got, "accuracy": round(right / tries, 3) if tries else 0.0,
             "passes": passes, "food": stats["food"], "harm": stats["harm"],
             "words": len(known), "new_words": sorted(set(known) - before)})
         self.steps += steps
         self.today = today
         return self.journal[-1]
+
+    def _advance(self, got):
+        """Учебный план: понял PROMOTE дней подряд — мир сложнее; не понял — остаётся."""
+        self.streak = self.streak + 1 if got else 0
+        if self.streak >= C.PROMOTE and self.level < len(C.LEVELS):
+            self.level, self.streak = self.level + 1, 0
 
     def mind(self):
         """Агент сегодняшнего дня для разговора (день повторяется точно, затем шаги тела
@@ -115,9 +142,10 @@ class Life:
         if self.today is None:
             self.live_day()
         env, _, agent = self._world(self.today)
-        obs = W.live_heard(agent, env, self.today["steps"], Lexicon(), self.vocab,
+        vocab = self.vocab(self.today.get("level", 1))
+        obs = W.live_heard(agent, env, self.today["steps"], Lexicon(), vocab,
                            random.Random(self.today["world"] * 7 + 3))
-        m = Mind(self.lex, self.vocab, env, agent, obs, self.today["world"], self.summary() + " ")
+        m = Mind(self.lex, vocab, env, agent, obs, self.today["world"], self.summary() + " ")
         for a in self.today["moves"]:
             nobs, _, _ = env.step(a)
             m.body.failed(m.obs, a, nobs)
@@ -144,11 +172,26 @@ class Life:
     def summary(self):
         got = sum(d["grasped"] for d in self.journal)
         return (f"Мне {self.day} дн. (с {self.born}), прожил {self.steps} шагов в {self.day} "
-                f"мирах, понял правило двери в {got} из них.")
+                f"мирах, понял правило двери в {got} из них; сейчас уровень {self.level} из "
+                f"{len(C.LEVELS)}.")
+
+    def _streak_at(self, d):
+        """Сколько дней подряд понято на уровне дня d, включая его."""
+        n = 0
+        for x in reversed(self.journal[:self.journal.index(d) + 1]):
+            if x.get("level", 1) != d.get("level", 1) or not x["grasped"]:
+                break
+            n += 1
+        return n
 
     def day_text(self, d):
         mark = "понял" if d["grasped"] else "не понял"
-        lines = [f"🌱 День {d['day']}: новый мир, правило двери: {d['rule']}",
+        lv, nx = d.get("level", 1), d.get("next", d.get("level", 1))
+        step = (f" → мир усложняется: {C.describe(nx)}" if nx > lv else
+                "" if not d["grasped"] else " (последний уровень плана)" if lv >= len(C.LEVELS)
+                else f" (ещё {C.PROMOTE - self._streak_at(d)} дн. до следующего)")
+        lines = [f"🌱 День {d['day']}, {C.describe(lv)}{step}",
+                 f"правило двери: {d['rule']}",
                  f"{mark} (прогноз {100 * d['accuracy']:.0f}%, прошёл {d['passes']} раз); "
                  f"еды {d['food']}; вред {d['harm']}",
                  f"думаю: {d['belief']}",

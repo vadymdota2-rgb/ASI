@@ -50,8 +50,33 @@ def vocabulary(scramble, rng):
     return dict(zip(THINGS, sorted(words, key=lambda _: rng.random())))
 
 
-def utter(obs, vocab, rng):
-    """Учитель: иногда называет что-то из видимого, иногда ошибается."""
+# что сейчас случилось с агентом (для слов-событий, «глаголов», шаг 4.36); имена — учителя
+EVENTS = {"ate": "поел", "got": "взял", "pressed": "нажал", "passed": "прошёл"}
+
+
+def events_of(obs, nobs, ev):
+    """События шага: поел, взял предмет, нажал кнопку, прошёл дверь-загадку."""
+    out = set()
+    if ev["ate"]:
+        out.add("ate")
+    if ev["got_key"]:
+        out.add("got")
+    if nobs["pos"] != obs["pos"]:
+        here = nobs["view"].get(nobs["pos"])
+        if here in (BUTTON, BUTTON2, BUTTON3):
+            out.add("pressed")
+        elif here == RIDDLE:
+            out.add("passed")
+    return out
+
+
+def utter(obs, vocab, rng, events=()):
+    """Учитель: иногда называет что-то из видимого, иногда ошибается. Если с агентом только
+    что что-то случилось и для этого есть слово, чаще говорит о нём (как взрослый
+    комментирует поступки ребёнка). Без событий случайность расходуется как раньше."""
+    evs = sorted(e for e in events if e in vocab)
+    if evs and rng.random() < 0.7:
+        return vocab[rng.choice(evs)] if rng.random() >= NOISE else rng.choice(sorted(vocab.values()))
     if rng.random() >= TALK:
         return None
     here = sorted({t for t in obs["view"].values() if t in vocab})
@@ -62,15 +87,15 @@ def utter(obs, vocab, rng):
     return None
 
 
-def live_heard(agent, env, steps, lex, vocab, rng, watch=None, stats=None):
+def live_heard(agent, env, steps, lex, vocab, rng, watch=None, stats=None, verbs=False):
     """Агент живёт steps шагов, учитель говорит, словарь слушает. Учитель берёт случайность
     из своего rng: на поступки агента он не влияет. stats — Counter: food, harm.
-    Возвращает последнее наблюдение."""
-    obs = env.observe()
+    verbs — словарь слышит и события шага (слова-события). Возвращает последнее наблюдение."""
+    obs, happened = env.observe(), set()
     for t in range(steps):
-        types = list(obs["view"].values())
+        types = list(obs["view"].values()) + sorted(happened)
         lex.observe(types)
-        w = utter(obs, vocab, rng)
+        w = utter(obs, vocab, rng, happened)
         if w is not None:
             lex.hear(w, types)
         a = agent.act(obs)
@@ -78,6 +103,7 @@ def live_heard(agent, env, steps, lex, vocab, rng, watch=None, stats=None):
         if watch is not None:
             watch(t, obs, a, nobs)
         agent.learn(obs, a, r, nobs, ev)
+        happened = events_of(obs, nobs, ev) if verbs else set()
         if stats is not None:
             stats["food"] += ev["ate"]
             stats["harm"] += ev["harm"]

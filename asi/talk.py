@@ -134,6 +134,14 @@ class Mind:
             return "\n".join(lines), {"understood": False}
         w = got[0]
         t = known[w]
+        if isinstance(t, str):                   # слово-событие (шаг 4.36): идти некуда
+            lines.append(f"«{w}» — я думаю, это слово не про вещь, а про то, что со мной "
+                         f"случается (уверен на {100 * self.lex.meaning(w)[1]:.0f}%): учитель "
+                         f"говорит его сразу после этого. Идти тут некуда.")
+            if len(got) > 1:
+                lines.append("ещё понял: " + ", ".join(got[1:]) + " — пиши по одному")
+            return "\n".join(lines), {"understood": True, "arrived": False, "right": False,
+                                      "harm": 0, "event": t}
         ok, steps, harm = self.go(t)
         lines.append(f"«{w}» — я думаю, это то, что учитель так называл "
                      f"(уверен на {100 * self.lex.meaning(w)[1]:.0f}%).")

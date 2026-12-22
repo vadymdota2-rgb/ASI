@@ -26,6 +26,15 @@ SURE = 0.95                                  # с такой вероятнос�
 WALKABLE = {EMPTY, FOOD, BUTTON, BUTTON2, BUTTON3} | ITEMS
 
 
+def _enc(t):
+    """Значение в JSON: тип клетки — число, событие — «e:имя»."""
+    return str(t) if isinstance(t, int) else "e:" + t
+
+
+def _dec(s):
+    return s[2:] if s.startswith("e:") else int(s)
+
+
 class Lexicon:
     def __init__(self, sure=SURE, min_heard=3):
         self.sure, self.min_heard = sure, min_heard
@@ -75,7 +84,7 @@ class Lexicon:
             self._cache[word] = got
         return self._cache[word]
 
-    def name(self, t):
+    def name(self, t):  # t — тип клетки или событие
         """Как назвать тип t: самое уверенное слово, которое значит t, или None."""
         best = None
         for w in self.heard:
@@ -85,18 +94,18 @@ class Lexicon:
         return best[0] if best else None
 
     def to_json(self):
-        return {"steps": self.steps, "seen": {str(t): n for t, n in self.seen.items()},
+        return {"steps": self.steps, "seen": {_enc(t): n for t, n in self.seen.items()},
                 "heard": dict(self.heard),
-                "co": {w: {str(t): n for t, n in c.items()} for w, c in self.co.items()}}
+                "co": {w: {_enc(t): n for t, n in c.items()} for w, c in self.co.items()}}
 
     @classmethod
     def from_json(cls, d):
         lex = cls()
         lex.steps = d.get("steps", 0)
-        lex.seen.update({int(t): n for t, n in d.get("seen", {}).items()})
+        lex.seen.update({_dec(t): n for t, n in d.get("seen", {}).items()})
         lex.heard.update(d.get("heard", {}))
         for w, c in d.get("co", {}).items():
-            lex.co[w].update({int(t): n for t, n in c.items()})
+            lex.co[w].update({_dec(t): n for t, n in c.items()})
         return lex
 
     def known(self):

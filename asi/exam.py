@@ -55,10 +55,17 @@ PART_NAMES = {"order": "после прохода", "after": "X после Y", "
               "gap": "промежуток X→Y", "odd": "переключатель"}
 
 
-def make_rule(rng):
-    """1–3 части (чаще две), без противоречий."""
-    k = rng.choices((1, 2, 3), (2, 5, 3))[0]
-    kinds, weights = list(PARTS), list(PARTS.values())
+def make_rule(rng, k=None, kinds=None, keys=KEYS):
+    """1–3 части (чаще две), без противоречий. k, kinds, keys — задать самому (учебный план,
+    asi/curriculum.py): сколько частей, каких видов, какие ключи; без них случайные числа
+    расходуются ровно как раньше."""
+    if k is None:
+        k = rng.choices((1, 2, 3), (2, 5, 3))[0]
+    kinds = [x for x in PARTS if kinds is None or x in kinds]
+    weights = [PARTS[x] for x in kinds]
+    slots = len({"pair" if x in ("after", "notafter", "gap") else x for x in kinds})
+    if k > slots:
+        raise ValueError(f"{k} частей из видов {kinds} без повторов не собрать")
     rule, used = [], set()
     while len(rule) < k:
         kind = rng.choices(kinds, weights)[0]
@@ -72,7 +79,7 @@ def make_rule(rng):
         elif kind == "within":
             q = ("within", x, rng.choice((12, 14)))
         elif kind == "has":
-            q = ("has", rng.choice(KEYS))
+            q = ("has", rng.choice(keys))
         elif kind == "phase":
             period = rng.choice((8, 10, 12))
             q = ("phase", period, period // 2)
@@ -121,7 +128,7 @@ def rule_text(rule, names=TYPE_NAMES):
     return " И ".join(one(q) for q in rule)
 
 
-def world(seed, open_door=False, rule=None):
+def world(seed, open_door=False, rule=None, n=14):
     """Мир-загадка: стена посередине, дверь с правилом из генератора, еда за дверью.
     Кнопки (и ключи) из правила — на обеих сторонах; иногда лишняя кнопка или ключ.
     rule — задать правило самому (семьи миров, asi/transfer.py); случайные числа
@@ -129,7 +136,7 @@ def world(seed, open_door=False, rule=None):
     rng = random.Random(seed * 7919 + 1)
     made = make_rule(rng)
     rule = made if rule is None else rule
-    e = GridEnv(seed, 14)
+    e = GridEnv(seed, n)
     mid, row = _split(e, RIDDLE)
     marks = {m for q in rule for m in _marks(q)}
     if rng.random() < 0.5:                      # лишняя кнопка — не всё на карте важно
@@ -139,7 +146,7 @@ def world(seed, open_door=False, rule=None):
         _buttons(e, mid, row, 2, 4 if near else 6, m)
     keys = {q[1] for q in rule if q[0] == "has"}
     if keys and rng.random() < 0.5:
-        keys = set(KEYS)                        # обманка рядом с нужным
+        keys = set(KEYS) | keys                 # обманка рядом с нужным
     for k in sorted(keys):
         e.place(k, 1, lambda i, j: j < mid)
     e.riddle = [] if open_door else rule
