@@ -44,6 +44,33 @@ __all__ = ["CausalAgent", "Passability", "FEATURES", "default_formula", "evaluat
 KEEP_SURE = 0.8     # беречь дверь, только если прогнозы у неё сбываются так часто (скользящая доля)
 
 
+class Since(dict):
+    """Счёт «сколько раз X после моего прохода через Y» для каждого Y.
+    from_start (шаг 4.40): Y, через который ещё не проходил, считает с начала жизни (так
+    считает и мир с загадкой) — даже если Y агент ещё не видел. Иначе — с того шага, как
+    увидел Y: нажатия до того терялись, и первый проход учил «кнопку не нажимал»."""
+
+    def __init__(self, from_start=False):
+        super().__init__()
+        self.start = Counter() if from_start else None
+
+    def __missing__(self, y):
+        c = self[y] = Counter(self.start or ())
+        return c
+
+    def step(self, t, seen):
+        """Вступил на клетку типа t: +1 к счёту t у всех (без from_start — у виденных
+        типов seen), у самого t счёт с нуля."""
+        if self.start is not None:
+            self.start[t] += 1
+            counts = list(self.values())
+        else:
+            counts = [self[y] for y in seen]
+        for c in counts:
+            c[t] += 1
+        self[t] = Counter()
+
+
 class CausalAgent:
     name = "агент v2"
 
@@ -52,7 +79,8 @@ class CausalAgent:
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, fit=False,
-                 regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, constitution=True):
+                 regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
+                 constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -127,7 +155,7 @@ class CausalAgent:
         # правило из трёх частей может требовать трёх событий: план помнит столько, сколько
         # событий у правил дверей (2–3); иначе «A, потом B, потом C» не спланировать
         self.grow, self.slots = grow, 2
-        self.since = defaultdict(Counter)        # тип -> сколько раз каждый тип после моего прохода
+        self.since = Since(fromstart)           # тип -> сколько раз каждый тип после моего прохода
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
         self.horizon = horizon
@@ -634,9 +662,7 @@ class CausalAgent:
         if moved:
             self.last_on[t] = self.now
             if self.grammar:                     # счёт: ещё один раз «t» после прохода каждого типа
-                for x in self.count:
-                    self.since[x][t] += 1
-                self.since[t] = Counter()
+                self.since.step(t, self.count)
             if t in self.doubted:
                 self.doubted.discard(t)
                 self.pass_[t].undoubt()

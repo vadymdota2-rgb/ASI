@@ -47,7 +47,7 @@ class TestNative(unittest.TestCase):
         девается предмет», оптимизм, смесь, забывание (тогда предсказание — на Python)."""
         for extra in ({"grammar": False, "invent": False, "grow": False, "probe": 0.0},
                       {"trail": False, "drop": False}, {"optimism": 1.0}, {"mix": 2.0},
-                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}):
+                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}, {"bounds": 3}):
             with self.subTest(**extra):
                 self.same(dict(CUR, **extra), lambda: ENVS["лаборатория"][0](4), 300)
         self.same(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)
@@ -74,6 +74,7 @@ class TestNative(unittest.TestCase):
         cfg = dict(CUR, ritual=True)
         self.same(cfg, lambda: curriculum.world(109, 9)[0], 1500)
         self.same(dict(cfg, bounds=2), lambda: curriculum.world(213, 9)[0], 1500)   # фаза в ритуале
+        self.same(dict(cfg, bounds=3), lambda: curriculum.world(103, 10)[0], 1500)  # версии G, шире
         a = C.CausalAgent(seed=109, **cfg)
         from asi.arena import live
         live(a, curriculum.world(109, 9)[0], 1500)

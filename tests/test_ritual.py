@@ -85,6 +85,27 @@ class TestRitual(unittest.TestCase):
         self.assertIn(p.rite_g, p.hyps)
         self.assertTrue(g < {a for a, _, _ in p.rite[1]})
 
+    def test_widen_general(self):
+        """Ритуал знает только «кнопка не дальше 3 шагов» (так было при проходе). Отказы —
+        когда кнопку не нажимал давно: широкая граница с bounds = 3 расширяет число до
+        самого общего, что ещё отделяет отказы, — «не дальше 15»."""
+        p = door(bounds=3)
+        p.learn(frozenset({KEY}), True, ctx(100, {BUTTON: 97}, {BUTTON: 1}))
+        for t in (140, 180, 220):
+            p.learn(frozenset({KEY}), False, ctx(t, {BUTTON: t - 40}, {BUTTON: 1}))
+        since = ("since", BUTTON, 16)
+        self.assertIn((since, 0, 3), p.rite[1])
+        lits = [x for g in p.rite_gs for x in g[1] if x[0] == since]
+        self.assertTrue(lits)
+        self.assertTrue(all(hi == 15 for _, _, hi in lits))
+        for g in p.rite_gs:                       # каждая версия отделяет все отказы
+            self.assertIn(g, p.hyps)
+            for inv, moved, c in p.hist:
+                self.assertEqual(p._cond(g, inv, c), moved)
+        # при равных потерях первой идёт граница (короче), а не ритуал
+        order = list(p.hyps)
+        self.assertLess(order.index(p.rite_gs[0]), order.index(p.rite))
+
     def test_off_by_default(self):
         p = Passability(periods=16, events=True, compose=True, grammar=True)
         p.timed = True

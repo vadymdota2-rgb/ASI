@@ -88,8 +88,11 @@ class Passability:
         # части, — ищется фаза цикла с отрезком, что отделяет такие отказы от всех проходов.
         # bounds >= 2: широкая граница G — самое короткое подмножество условий ритуала,
         # которому противоречит каждый отказ (жадное покрытие). Её проще повторить, и
-        # каждая попытка между границами учит: проход сужает S, отказ добавляет к G условие
-        self.bounds, self.rite_g = bounds, None
+        # каждая попытка между границами учит: проход сужает S, отказ добавляет к G условие.
+        # bounds >= 3 (шаг 4.40): G — до трёх версий, и числа в них самые общие, что ещё
+        # отделяют отказы («кнопка не дальше 7», а не «не дальше 4», как при проходах); при
+        # равных потерях G идёт раньше S — агент пробует там, где версии расходятся
+        self.bounds, self.rite_g, self.rite_gs = bounds, None, []
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -380,7 +383,7 @@ class Passability:
         if not self.bounds or self.rite is None or self.hist[-1][1]:
             return False
         if self.bounds >= 2:
-            return self.rite_g is None or self._cond(self.rite_g, inv, ctx)
+            return not self.rite_gs or any(self._cond(g, inv, ctx) for g in self.rite_gs)
         return self._cond(self.rite, inv, ctx)
 
     def _inside(self, parts, inv, ctx):
@@ -391,9 +394,12 @@ class Passability:
         return True
 
     def _general(self, rite):
-        """Широкая граница G: из условий ритуала — самые нужные, пока каждый отказ (из тех,
-        которым ритуал противоречит) не противоречит и им. Жадно: условие, которому
-        противоречит больше всего ещё не объяснённых отказов."""
+        """Широкая граница G — её версии: из условий ритуала самые нужные, пока каждый
+        отказ (из тех, которым ритуал противоречит) не противоречит и им. Жадное покрытие:
+        условие, которому противоречит больше всего ещё не объяснённых отказов.
+        bounds = 3: версий несколько — каждая начинается со своего условия, и числа в них
+        расширены до самых общих (_widen); короткие первыми, не больше трёх. Нет отказов —
+        версий нет (G — «всегда», это «ни от чего»)."""
         parts = rite[1]
         fails = [(inv, ctx) for inv, moved, ctx in self.hist if not moved]
         miss = {i: set() for i in range(len(parts))}
@@ -402,15 +408,82 @@ class Passability:
                 v = self._cond(a, inv, ctx)
                 if isinstance(v, str) or not lo <= v <= hi:
                     miss[i].add(j)
-        left = set().union(*miss.values())
-        chosen = []
-        while left:
-            i = max(miss, key=lambda i: (len(miss[i] & left), -i))
-            chosen.append(i)
-            left -= miss[i]
-        if not chosen:
-            return None                          # отказов нет: G — «всегда», это «ни от чего»
-        return ("all", tuple(parts[i] for i in sorted(chosen)))
+        everyone = set().union(*miss.values())
+        if not everyone:
+            return []
+        wide = self.bounds >= 3
+        seen = [fails[j] for j in sorted(everyone)]
+        out = []
+        for first in [None] + ([i for i in miss if miss[i]] if wide else []):
+            chosen, left = [], set(everyone)
+            while left:
+                i = first if first is not None and not chosen else \
+                    max(miss, key=lambda i: (len(miss[i] & left), -i))
+                chosen.append(i)
+                left -= miss[i]
+            g = [parts[i] for i in sorted(chosen)]
+            if wide:
+                g = self._widen(g, seen, [chosen.index(i) for i in sorted(chosen)])
+            item = ("all", tuple(g)) if g else None
+            if item is not None and item not in out:
+                out.append(item)
+        out.sort(key=lambda n: len(n[1]))        # бритва Оккама: короткие первыми
+        return out[:3]
+
+    def _widen(self, g, fails, order):
+        """Самая общая граница: числа из ритуала — по проходам, а отказам противоречит и
+        больший отрезок. Каждое условие (сначала менее нужные) — убрать, если отказы
+        остаются вне без него; иначе расширять, пока каждый отказ противоречит хоть
+        одному условию. «Не дальше 4 шагов», когда правило — 14, делает ритуал
+        невыполнимым на карте: агент перестаёт пробовать и не узнает, что можно дальше."""
+        vals = {}                                # (условие, отказ) -> значение, по разу
+
+        def bad(lit, j):
+            if (lit, j) not in vals:
+                a, lo, hi = lit
+                v = self._cond(a, *fails[j])
+                vals[(lit, j)] = isinstance(v, str) or not lo <= v <= hi
+            return vals[(lit, j)]
+
+        def ok(lits):
+            return all(any(bad(lit, j) for lit in lits) for j in range(len(fails)))
+
+        rank = {lit: order[k] for k, lit in enumerate(g)}
+        for lit in sorted(g, key=lambda x: -rank[x]):
+            i = g.index(lit)
+            rest = g[:i] + g[i + 1:]
+            if ok(rest):
+                g = rest
+                continue
+            for wider in self._wider(lit):
+                if not ok(rest[:i] + [wider] + rest[i:]):
+                    break
+                g = rest[:i] + [wider] + rest[i:]
+        return g
+
+    def _wider(self, lit):
+        """Всё более общие варианты условия, по шагу: шаги после X — дальше; X после
+        прохода — реже; фаза — шире; Y позже X — на больший промежуток."""
+        a, lo, hi = lit
+        if not isinstance(a, tuple):             # несу предмет — только убрать
+            return []
+        if a[0] == "since":
+            return [(a, 0, h) for h in range(hi + 1, a[2])]
+        if a[0] == "count":
+            return [(a, l, hi) for l in range(lo - 1, 0, -1)]
+        if a[0] == "t":
+            out, l, h = [], lo, hi
+            while h - l + 2 < a[1]:
+                if l > 0:
+                    l -= 1
+                    out.append((a, l, h))
+                if h < a[1] - 1 and h - l + 2 < a[1]:
+                    h += 1
+                    out.append((a, l, h))
+            return out
+        if a[0] == "prog" and a[1][0] == "dt":
+            return [(("prog", a[1], ("in", k)), 1, 1) for k in range(a[2][1] + 1, 33)]
+        return []
 
     def _rerite(self):
         """Новый проход — ритуал обобщается: прежний уходит, на его место — новый. Его
@@ -418,15 +491,18 @@ class Passability:
         выглядит лучше, чем был бы по ходу. Так и задумано — это и ведёт агента повторять
         удачу. Честные потери по ходу проверены: уровень 9 — 19 из 40 миров против 27"""
         new = self._rite()
-        g = self._general(new) if self.bounds >= 2 and new else None
-        keep = {new, g}
-        for old in (self.rite, self.rite_g):     # прежние границы, если их больше нет
+        gs = self._general(new) if self.bounds >= 2 and new else []
+        keep = {new, *gs}
+        for old in (self.rite, *self.rite_gs):   # прежние границы, если их больше нет
             if old is not None and old not in keep:
                 self.hyps.pop(old, None)
-        for item in (new, g):                    # G может совпасть с S — одна гипотеза
+        for item in ((*gs, new) if self.bounds >= 3 else (new, *gs)):   # G может совпасть с S
             if item is not None:
                 self.add_item(item)
-        self.rite, self.rite_g = new, g
+        if self.bounds >= 3 and new in self.hyps and new not in gs:
+            self.hyps[new] = self.hyps.pop(new)  # при равных потерях первой — G (короче)
+        self.rite, self.rite_gs = new, gs
+        self.rite_g = gs[0] if gs else None
         self._short = None
 
     def _recall(self):
