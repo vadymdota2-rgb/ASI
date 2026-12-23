@@ -76,7 +76,8 @@ class TestSubgoals(unittest.TestCase):
 
 
 class TestTrials(unittest.TestCase):
-    """Опыт до первого прохода (шаг 4.42): серия нажатий, какой ещё не было."""
+    """Опыт до первого прохода (шаг 4.42): серия нажатий, какой ещё не было; и опыт, где
+    версии правила расходятся (4.43)."""
 
     def agent(self):
         return SimpleNamespace(map=room(), since={DOOR: Counter()}, grammar=True, now=200,
@@ -111,6 +112,32 @@ class TestTrials(unittest.TestCase):
         new = SG.features(pt, [BUTTON, BUTTON2], frozenset(),
                           SG.arrive(a, DOOR, seq, got["len"]), 16)
         self.assertNotEqual(new, old)
+
+    def test_bits(self):
+        """Опыт, где версии правила расходятся (шаг 4.43). Пустило после «вторая кнопка,
+        потом кнопка», не пускало после одной кнопки. Новизна выбрала бы одну вторую
+        кнопку; ожидаемые биты — обе в обратном порядке: проверить, важен ли порядок.
+        Повтор известной неудачи (одна кнопка) — почти ноль бит."""
+        pt = self.model([(120 + 10 * i, {BUTTON: 118 + 10 * i}, {BUTTON: 1}) for i in range(4)])
+        pt.learn(frozenset(), True, {"t": 100, "last": {BUTTON: 98, BUTTON2: 95, DOOR: 0}, "tries": 0,
+                                     "me": DOOR, "counts": {BUTTON: 1, BUTTON2: 1}})
+        a = self.agent()
+
+        def bits(way):
+            seq, k, at, d = [], 0, (1, 1), SG.Paths(a.map)
+            for c in way:
+                k += 2 if c == at else d(at, c)
+                seq.append((a.map[c], c, k))
+                at = c
+            k += d(at, (1, 6))
+            return sum(pt.info_gain(frozenset(), ctx=SG.arrive(a, DOOR, seq, k + w))
+                       for w in range(SG.EXPLORE_TRIES))
+        new = SG.explore(a, (1, 1), frozenset(), DOOR, pt, [BUTTON, BUTTON2], random.Random(0))
+        got = SG.explore(a, (1, 1), frozenset(), DOOR, pt, [BUTTON, BUTTON2], random.Random(0), bits=True)
+        self.assertEqual(new["way"], [(2, 5)])
+        self.assertEqual(got["way"], [(1, 4), (2, 5)])
+        self.assertGreater(bits(got["way"]), bits(new["way"]))
+        self.assertGreater(bits(got["way"]), 4 * bits([(1, 4)]))
 
     def test_nothing_to_press(self):
         pt = self.model([])

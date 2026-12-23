@@ -15,6 +15,8 @@
 5. (шаг 4.42, explore) дверь ни разу не пустила — ритуала ещё нет, судить нечем. Тогда
    опыт: из случайных серий нажатий — та, что дальше всего от всех неудачных попыток
    (по счёту, чётности, давности и порядку кнопок): пробовать то, чего ещё не пробовал.
+6. (шаг 4.43, explore с bits) ритуал есть, но план исчерпан — или знания сброшены после
+   прохода: опыт там, где правдоподобные версии правила расходятся сильнее всего (info_gain).
 Так ищут путь люди: «сначала к кнопке, потом ко второй, потом к двери», а не все
 состояния мира сразу.
 """
@@ -186,11 +188,13 @@ def features(pt, marks, inv, ctx, periods):
     return tuple(out)
 
 
-def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS):
+def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=False):
     """Опыт до первого прохода (шаг 4.42): правило двери ещё ничем не подсказано. Из draws
     случайных серий нажатий (каждая кнопка 0–2 раза, в случайном порядке) — та, после
     которой попытка дальше всего от всех неудачных (по features): пробовать то, чего ещё
-    не пробовал. У двери — EXPLORE_TRIES попыток подряд: так покрывается и фаза цикла."""
+    не пробовал. У двери — EXPLORE_TRIES попыток подряд: так покрывается и фаза цикла.
+    bits (шаг 4.43): модель уже есть — сначала ожидаемые биты попыток у двери (info_gain:
+    где правдоподобные версии правила расходятся), новизна — при равенстве."""
     mp = agent.map
     d = Paths(mp)
     cells = landmarks(mp, d, pos, marks)
@@ -227,6 +231,10 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS):
             f = features(pt, marks, inv, arrive(agent, door, seq, k + g), periods)
             far = min((sum(a != b for a, b in zip(f, h)) for h in fails), default=len(f))
             key = (far, -(k + g))
+            if bits:
+                gain = sum(pt.info_gain(inv, ctx=arrive(agent, door, seq, k + g + w))
+                           for w in range(EXPLORE_TRIES))
+                key = (round(gain, 3),) + key
             if best is None or key > best[0]:
                 best = (key, {"way": [c for _, c, _ in seq], "door": p, "wait": 0, "len": k + g,
                               "tries": EXPLORE_TRIES})

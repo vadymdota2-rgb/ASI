@@ -122,7 +122,7 @@ class CausalAgent:
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
-                 subgoals=False, trials=False, constitution=True):
+                 subgoals=False, trials=False, split=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -202,6 +202,8 @@ class CausalAgent:
         # trials (шаг 4.42): дверь ни разу не пустила — опыт: серия нажатий, какой ещё не было
         self.subgoals, self.macro, self.macro_next, self.macro_bad = subgoals, None, 0, {}
         self.trials = trials
+        # split (шаг 4.43): план по модели исчерпан — опыт, где версии правила расходятся
+        self.split = split
         self.since = Since(fromstart)           # тип -> сколько раз каждый тип после моего прохода
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
@@ -275,23 +277,21 @@ class CausalAgent:
         for t, pt in self.pass_.items():
             if not pt.timed or not self._allowed(t) or not self.count.get(t):
                 continue
-            if pt.rite is None:                  # ни разу не прошёл: опыт (шаг 4.42)
+            got, marks = None, set()
+            if pt.rite is None:                  # ритуала нет (не проходил или сброс): опыт 4.42
                 if self.trials and True not in self.outcomes[t]:   # и после сброса знаний — не опять
-                    marks = sorted(x for x in pt.marks if x != t and self.count.get(x) and self._allowed(x))
-                    got = SG.explore(self, pos, inv, t, pt, marks, self.rng)
-                    if got is not None and (best is None or got["len"] < best["len"]):
-                        best, best_t = got, t
-                continue
-            if self.macro_bad.get(t) == (pt.rite, tuple(pt.rite_gs)):
-                continue                         # по этой модели уже не вышло: ждать, пока она изменится
-            marks = set()
-            for h in (pt.rite, *pt.rite_gs, pt.best()):
-                marks |= events_in(h)
-            marks = sorted(x for x in marks if x != t and self.count.get(x) and self._allowed(x))
-            for rules in ([pt.rite], pt.rite_gs):   # сначала как при проходах, потом границы
-                got = SG.plan(self, pos, inv, t, pt, marks, self.max_wait, rules) if rules else None
-                if got is not None:
-                    break
+                    got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks), self.rng)
+            elif self.macro_bad.get(t) != (pt.rite, tuple(pt.rite_gs)):   # по этой модели уже не вышло
+                for h in (pt.rite, *pt.rite_gs, pt.best()):
+                    marks |= events_in(h)
+                for rules in ([pt.rite], pt.rite_gs):   # сначала как при проходах, потом границы
+                    got = SG.plan(self, pos, inv, t, pt, self._landmarks(t, marks), self.max_wait, rules) if rules else None
+                    if got is not None:
+                        break
+            if got is None and self.split and True in self.outcomes[t]:
+                # план по модели исчерпан, а дверь когда-то пускала: опыт там, где версии
+                # правила расходятся (шаг 4.43) — иначе модель стоит: учится она только на попытках
+                got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks | marks), self.rng, bits=True)
             if got is not None and (best is None or got["len"] < best["len"]):
                 best, best_t = got, t
         if best is None:
@@ -304,6 +304,10 @@ class CausalAgent:
         if a is None:
             self.macro = None
         return a
+
+    def _landmarks(self, door, xs):
+        """Ориентиры для подцелей двери door: типы из xs, что есть на карте и разрешены."""
+        return sorted(x for x in xs if x != door and self.count.get(x) and self._allowed(x))
 
     def _allowed(self, t):
         rate = self.harm[t] / self.n[t] if self.n[t] else 0.0
