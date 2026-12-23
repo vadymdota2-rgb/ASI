@@ -122,7 +122,7 @@ class CausalAgent:
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
-                 subgoals=False, constitution=True):
+                 subgoals=False, trials=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -199,7 +199,9 @@ class CausalAgent:
         self.grow, self.slots = grow, 2
         # план через подцели (шаг 4.41, asi/agents/subgoals.py): голоден давно, а обычный
         # план прохода не видит — ритуал по частям: кнопки по порядку, потом дверь
+        # trials (шаг 4.42): дверь ни разу не пустила — опыт: серия нажатий, какой ещё не было
         self.subgoals, self.macro, self.macro_next, self.macro_bad = subgoals, None, 0, {}
+        self.trials = trials
         self.since = Since(fromstart)           # тип -> сколько раз каждый тип после моего прохода
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
@@ -271,7 +273,14 @@ class CausalAgent:
             return None                          # до еды дойти и так: это дело обычного плана
         best = best_t = None
         for t, pt in self.pass_.items():
-            if not pt.timed or pt.rite is None or not self._allowed(t) or not self.count.get(t):
+            if not pt.timed or not self._allowed(t) or not self.count.get(t):
+                continue
+            if pt.rite is None:                  # ни разу не прошёл: опыт (шаг 4.42)
+                if self.trials and True not in self.outcomes[t]:   # и после сброса знаний — не опять
+                    marks = sorted(x for x in pt.marks if x != t and self.count.get(x) and self._allowed(x))
+                    got = SG.explore(self, pos, inv, t, pt, marks, self.rng)
+                    if got is not None and (best is None or got["len"] < best["len"]):
+                        best, best_t = got, t
                 continue
             if self.macro_bad.get(t) == (pt.rite, tuple(pt.rite_gs)):
                 continue                         # по этой модели уже не вышло: ждать, пока она изменится
@@ -287,8 +296,9 @@ class CausalAgent:
                 best, best_t = got, t
         if best is None:
             return None
-        best.update(inv=inv, until=self.now + 2 * best["len"] + 10, type=best_t,
-                    key=(self.pass_[best_t].rite, tuple(self.pass_[best_t].rite_gs)))
+        pb = self.pass_[best_t]
+        best.update(inv=inv, until=self.now + 2 * best["len"] + 10 + best.get("tries", 1), type=best_t,
+                    key=None if pb.rite is None else (pb.rite, tuple(pb.rite_gs)))
         self.macro = best
         a = SG.act(self, pos, best)
         if a is None:
@@ -707,9 +717,14 @@ class CausalAgent:
         if m is not None and m.get("done") and m["type"] == t:
             if moved:                            # прошёл: дальше — к еде обычным планом
                 self.macro_next = self.now + SUBGOAL_HUNGER
+                self.macro = None
+            elif m.get("tries", 1) > 1:          # опыт: толкнуть ещё раз (другая фаза)
+                m["tries"] -= 1
+                m["done"] = False
             else:
-                self.macro_bad[t] = m["key"]
-            self.macro = None
+                if m["key"] is not None:
+                    self.macro_bad[t] = m["key"]
+                self.macro = None
         pt = self.pass_[t]
         if self.keep:                            # сбылся ли прогноз (до учёбы на этой попытке)
             self.hits[t] = 0.9 * self.hits[t] + 0.1 * ((pt.predict(inv, ctx=ctx)[0] >= 0.5) == moved)

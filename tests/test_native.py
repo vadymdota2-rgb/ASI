@@ -47,7 +47,7 @@ class TestNative(unittest.TestCase):
         девается предмет», оптимизм, смесь, забывание (тогда предсказание — на Python)."""
         for extra in ({"grammar": False, "invent": False, "grow": False, "probe": 0.0},
                       {"trail": False, "drop": False}, {"optimism": 1.0}, {"mix": 2.0},
-                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}, {"bounds": 3}, {"subgoals": True}):
+                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}, {"bounds": 3}, {"subgoals": True}, {"trials": True}):
             with self.subTest(**extra):
                 self.same(dict(CUR, **extra), lambda: ENVS["лаборатория"][0](4), 300)
         self.same(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)
@@ -57,8 +57,9 @@ class TestNative(unittest.TestCase):
         и свёртки правда попадают в модель, которую считает C++."""
         from asi import curriculum
         from asi.agents.envs import RIDDLE
-        # меряются сами свёртки: ритуал и границы (4.38–4.39) их откладывают на потом
-        cfg = dict(CUR, binarize=True, ritual=False, bounds=0)
+        # меряются сами свёртки: ритуал и границы (4.38–4.39) их откладывают на потом,
+        # опыт до первого прохода (4.42) меняет, какие попытки видит модель
+        cfg = dict(CUR, binarize=True, ritual=False, bounds=0, trials=False)
         self.same(cfg, lambda: curriculum.world(104, 8)[0], 1500)
         a = C.CausalAgent(seed=104, **cfg)
         from asi.arena import live

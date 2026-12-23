@@ -12,6 +12,9 @@
    недостижим — судят широкие границы: это опыт между границами, он учит при любом
    исходе. Берётся самая короткая последовательность;
 4. агент идёт по ориентирам, затем — в дверь. Не вышло — план снят, опыт учит модель.
+5. (шаг 4.42, explore) дверь ни разу не пустила — ритуала ещё нет, судить нечем. Тогда
+   опыт: из случайных серий нажатий — та, что дальше всего от всех неудачных попыток
+   (по счёту, чётности, давности и порядку кнопок): пробовать то, чего ещё не пробовал.
 Так ищут путь люди: «сначала к кнопке, потом ко второй, потом к двери», а не все
 состояния мира сразу.
 """
@@ -21,6 +24,10 @@ from collections import deque
 from .grid import DIRS, EMPTY, FOOD, STAY
 
 MAX_STEPS = 4          # сколько нажатий в последовательности
+MAX_NODES = 4000       # сколько последовательностей судить за раз, не больше
+NEAREST = 3            # сколько ближайших клеток каждого ориентира рассматривать
+EXPLORE_DRAWS = 24     # сколько случайных серий сравнить для опыта до первого прохода
+EXPLORE_TRIES = 4      # сколько раз подряд толкнуть дверь в опыте (покрыть фазу)
 WALK = {EMPTY, FOOD}   # где можно идти, ничего не задев
 
 
@@ -70,24 +77,14 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
     после которой верно хоть одно из правил rules (ритуал «И» модели двери pt): дверь,
     по модели, пустит. None — такой нет."""
     mp = agent.map
-    cells = {x: [p for p, t in mp.items() if t == x] for x in marks}
+    d = Paths(mp)
+    cells = landmarks(mp, d, pos, marks)
     doors = [p for p, t in mp.items() if t == door]
     if not doors:
         return None
-    dist = {}
-
-    def d(a, b):
-        if a not in dist:
-            dist[a] = bfs(mp, a)
-        if b in dist[a]:
-            return dist[a][b]
-        # в кнопку или дверь входят с соседней клетки
-        best = min((dist[a][n] for n in _near(b) if n in dist[a]), default=None)
-        return None if best is None else best + 1
+    nodes = [0]                                  # предел перебора: на большой карте он рос взрывом
 
     best = [None]
-    base_counts = agent.since[door] if agent.grammar else None
-    now = agent.now
 
     def judge(seq, at, k):
         """seq — нажатия [(тип, клетка, шаг)]; at — где я, k — сколько шагов прошло."""
@@ -98,25 +95,18 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
             total = k + g
             if best[0] is not None and total >= best[0][0]:
                 continue
-            last = dict(agent.last_on)
-            counts = dict(base_counts) if base_counts is not None else None
-            for x, _, s in seq:
-                last[x] = now + s - 1
-                if counts is not None:
-                    counts[x] = counts.get(x, 0) + 1
             for w in range(max_wait + 1):
                 if best[0] is not None and total + w >= best[0][0]:
                     break
-                ctx = {"t": now + total + w - 1, "last": last, "tries": agent.n[door], "me": door}
-                if counts is not None:
-                    ctx["counts"] = counts
+                ctx = arrive(agent, door, seq, total + w)
                 if any(pt._cond(r, inv, ctx) is True for r in rules):
                     best[0] = (total + w, [c for _, c, _ in seq], p, w)
                     break
 
     def grow(seq, at, k):
+        nodes[0] += 1
         judge(seq, at, k)
-        if len(seq) >= MAX_STEPS:
+        if len(seq) >= MAX_STEPS or nodes[0] >= MAX_NODES:
             return
         for x in marks:
             for c in cells[x]:
@@ -133,6 +123,114 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
         return None
     n, way, p, w = best[0]
     return {"way": way, "door": p, "wait": w, "len": n}
+
+
+class Paths:
+    """Длины кратчайших путей по знакомой карте (поиск в ширину от каждой клетки — по разу).
+    В кнопку или дверь входят с соседней клетки: путь до неё — до соседа и шаг."""
+
+    def __init__(self, mp):
+        self.mp, self.dist = mp, {}
+
+    def __call__(self, a, b):
+        if a not in self.dist:
+            self.dist[a] = bfs(self.mp, a)
+        da = self.dist[a]
+        if b in da:
+            return da[b]
+        best = min((da[n] for n in _near(b) if n in da), default=None)
+        return None if best is None else best + 1
+
+
+def landmarks(mp, d, pos, marks):
+    """Клетки ориентиров: по типу — не больше NEAREST ближайших достижимых; пустые клетки
+    и еда (по ним просто ходят) — не ориентиры."""
+    out = {}
+    for x in marks:
+        if x in WALK:
+            out[x] = []
+            continue
+        got = sorted((g, p) for p, t in mp.items() if t == x for g in [d(pos, p)] if g is not None)
+        out[x] = [p for _, p in got[:NEAREST]]
+    return out
+
+
+def arrive(agent, door, seq, total):
+    """Ситуация попытки пройти door через total шагов, если по пути нажать seq
+    [(тип, клетка, шаг нажатия)]: время, когда что было, счёт после прохода."""
+    now = agent.now
+    last = dict(agent.last_on)
+    for x, _, s in seq:
+        last[x] = now + s - 1
+    ctx = {"t": now + total - 1, "last": last, "tries": agent.n[door], "me": door}
+    if agent.grammar:
+        counts = dict(agent.since[door])
+        for x, _, _ in seq:
+            counts[x] = counts.get(x, 0) + 1
+        ctx["counts"] = counts
+    return ctx
+
+
+def features(pt, marks, inv, ctx, periods):
+    """Чем попытка отличается от других: для каждой кнопки — счёт после прохода, его
+    чётность, давно ли нажата (корзины), и для каждой пары — какая позже."""
+    out = []
+    for x in marks:
+        out.append(pt._cond(("count", x, 3), inv, ctx))
+        out.append(pt._cond(("prog", ("n", x), ("mod", 2)), inv, ctx))
+        since = pt._cond(("since", x, periods), inv, ctx)
+        out.append(sum(since > b for b in (2, 5, 10)) if not isinstance(since, str) else since)
+        for y in marks:
+            if y != x:
+                out.append(pt._cond(("after", x, y), inv, ctx))
+    return tuple(out)
+
+
+def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS):
+    """Опыт до первого прохода (шаг 4.42): правило двери ещё ничем не подсказано. Из draws
+    случайных серий нажатий (каждая кнопка 0–2 раза, в случайном порядке) — та, после
+    которой попытка дальше всего от всех неудачных (по features): пробовать то, чего ещё
+    не пробовал. У двери — EXPLORE_TRIES попыток подряд: так покрывается и фаза цикла."""
+    mp = agent.map
+    d = Paths(mp)
+    cells = landmarks(mp, d, pos, marks)
+    marks = [x for x in marks if cells[x]]
+    doors = [p for p, t in mp.items() if t == door]
+    if not doors or not marks:
+        return None
+    periods = pt.periods
+    fails = [features(pt, marks, i, c, periods) for i, moved, c in pt.hist if not moved and c is not None]
+    best = None
+    for _ in range(draws):
+        order = []
+        for x in rng.sample(marks, len(marks)):
+            order += [x] * rng.choice((0, 1, 1, 2))
+        at, k, seq = pos, 0, []
+        for x in order:
+            if seq and seq[-1][0] == x:          # та же кнопка снова: сойти и вернуться
+                g, c = (2, at) if step_off(mp, at) is not None else (None, None)
+            else:
+                opts = [(d(at, c), c) for c in cells[x]]
+                opts = [o for o in opts if o[0] is not None]
+                g, c = min(opts) if opts else (None, None)
+            if g is None:
+                break
+            k += g
+            seq.append((x, c, k))
+            at = c
+        else:
+            ends = [(d(at, p), p) for p in doors]
+            ends = [e for e in ends if e[0] is not None]
+            if not ends:
+                continue
+            g, p = min(ends)
+            f = features(pt, marks, inv, arrive(agent, door, seq, k + g), periods)
+            far = min((sum(a != b for a, b in zip(f, h)) for h in fails), default=len(f))
+            key = (far, -(k + g))
+            if best is None or key > best[0]:
+                best = (key, {"way": [c for _, c, _ in seq], "door": p, "wait": 0, "len": k + g,
+                              "tries": EXPLORE_TRIES})
+    return best and best[1]
 
 
 def _near(c):

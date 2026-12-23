@@ -14,8 +14,9 @@ CUR = json.loads((Path(__file__).resolve().parent.parent / "asi/agents/improved.
 def life(carry, seed=7005, steps=1200):
     """Еда и нажатия кнопок во второй половине жизни."""
     env = exam.world(seed)[0]
-    # ритуал (шаг 4.38) петлю тоже снимает — без carry 44 еды; здесь меряется сам carry
-    a = CausalAgent(seed=seed, **dict(CUR, carry=carry, ritual=False))
+    # ритуал (шаг 4.38) петлю тоже снимает — без carry 44 еды; опыт до первого прохода
+    # (4.42) тоже — 23 еды; здесь меряется сам carry
+    a = CausalAgent(seed=seed, **dict(CUR, carry=carry, ritual=False, trials=False))
     obs, food, presses = env.observe(), 0, 0
     for t in range(steps):
         act = a.act(obs)

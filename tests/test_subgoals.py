@@ -1,6 +1,7 @@
 """План через подцели (шаг 4.41, asi/agents/subgoals.py): ритуал по частям — кнопки
 по порядку, потом дверь; судит модель двери; идёт по кратчайшим путям в обход чужого."""
 
+import random
 import unittest
 from collections import Counter
 from types import SimpleNamespace
@@ -72,6 +73,48 @@ class TestSubgoals(unittest.TestCase):
         agent = SimpleNamespace(map=mp, since={DOOR: Counter()}, grammar=True, now=200,
                                 last_on={DOOR: 0}, n=Counter())
         self.assertIsNone(SG.plan(agent, (1, 1), frozenset(), DOOR, pt, [], 0, [pt.rite]))
+
+
+class TestTrials(unittest.TestCase):
+    """Опыт до первого прохода (шаг 4.42): серия нажатий, какой ещё не было."""
+
+    def agent(self):
+        return SimpleNamespace(map=room(), since={DOOR: Counter()}, grammar=True, now=200,
+                               last_on={DOOR: 0}, n=Counter())
+
+    def model(self, fails):
+        p = Passability(periods=16, events=True, compose=True, grammar=True, ritual=True)
+        p.timed = True
+        p.marks.update({BUTTON, BUTTON2})
+        for t, last, counts in fails:
+            p.learn(frozenset(), False, {"t": t, "last": {**last, DOOR: 0}, "tries": 0, "me": DOOR,
+                                         "counts": counts})
+        return p
+
+    def test_new_series(self):
+        """Отказы были только «кнопка, потом сразу дверь»: опыт выбирает другое — нажать
+        вторую кнопку, и не так, как раньше."""
+        pt = self.model([(100 + 10 * i, {BUTTON: 98 + 10 * i}, {BUTTON: 1}) for i in range(4)])
+        a = self.agent()
+        got = SG.explore(a, (1, 1), frozenset(), DOOR, pt, [BUTTON, BUTTON2], random.Random(0))
+        self.assertIsNotNone(got)
+        self.assertEqual(got["door"], (1, 6))
+        self.assertIn((2, 5), got["way"])             # вторая кнопка — её ещё не пробовал
+        self.assertEqual(got["tries"], SG.EXPLORE_TRIES)
+        old = SG.features(pt, [BUTTON, BUTTON2], frozenset(), pt.hist[0][2], 16)
+        seq, k = [], 0
+        at = (1, 1)
+        for c in got["way"]:                      # та же ситуация прихода, что судил опыт
+            k += 2 if c == at else SG.Paths(a.map)(at, c)
+            seq.append((a.map[c], c, k))
+            at = c
+        new = SG.features(pt, [BUTTON, BUTTON2], frozenset(),
+                          SG.arrive(a, DOOR, seq, got["len"]), 16)
+        self.assertNotEqual(new, old)
+
+    def test_nothing_to_press(self):
+        pt = self.model([])
+        self.assertIsNone(SG.explore(self.agent(), (1, 1), frozenset(), DOOR, pt, [], random.Random(0)))
 
 
 if __name__ == "__main__":
