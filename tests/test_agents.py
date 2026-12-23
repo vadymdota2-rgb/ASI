@@ -335,7 +335,7 @@ class TestAgents(unittest.TestCase):
         r = live(a, safe(13), 1500)
         self.assertEqual(plain["late"] + plain["early"], 0)
         self.assertGreater(r["early"] + r["late"], 20)
-        best = a.pass_[SAFE].best()
+        best = a.pass_[SAFE].best_rule()       # правило из частей (рядом может быть ритуал)
         self.assertEqual(best[0], "and")
         self.assertIn(KEY2, best[1:])
 

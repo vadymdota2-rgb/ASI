@@ -101,7 +101,9 @@ def lessons(agent, passes=3, margin=2.0):
         pt = agent.pass_[t]
         if not pt.timed or sum(m for _, m, _ in pt.hist) < passes:
             continue
-        best = pt.best()
+        # ритуал (шаг 4.38) — не форма правила, а «как было при проходах»: память учит
+        # формы, поэтому в счёт идёт лучшая гипотеза из прочих
+        best = pt.best_rule()
         if isinstance(best, tuple) and pt.hyps[best]["loss"] < pt.hyps[None]["loss"] - margin:
             out.append(best)
     return out

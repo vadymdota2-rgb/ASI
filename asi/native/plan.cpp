@@ -31,7 +31,7 @@ __extension__ typedef unsigned __int128 Code;
 const int MAX_WIDTH = 128 / BITS;
 const long long OFFSET = 1LL << 14;
 
-enum Op { NONE, ITEM, PHASE, SINCE, TRY, ORDER, AFTER, COUNT, PROG_DT, PROG_N, AND, IN };
+enum Op { NONE, ITEM, PHASE, SINCE, TRY, ORDER, AFTER, COUNT, PROG_DT, PROG_N, AND, IN, ALL };
 
 struct Node {
     int op = NONE;
@@ -41,6 +41,7 @@ struct Node {
     long long hi = 0;                      // «да/нет» (шаг 4.37): значение части в [k, hi]
     bool in_test = false, k_none = false;  // проверка («в окне» или «остаток»)
     int left = -1, right = -1, width = 1;  // для «И»
+    std::vector<int> kids;                 // ритуал: части «да/нет» (узлы IN)
     long long xk = 0, yk = 0;              // x, y как числа (ключи last/counts — числа)
     bool xint = false, yint = false;       // нечисловой ключ в числовом словаре не найдётся
 };
@@ -144,6 +145,24 @@ int build(Model &m, PyObject *h) {
             } else {
                 return bad();
             }
+        } else if (streq(kind, "all") && sz == 2 && PyTuple_Check(PyTuple_GET_ITEM(h, 1))) {
+            // ритуал (шаг 4.38): («all», ((часть, lo, hi), ...)) — каждая часть в отрезке
+            PyObject *ps = PyTuple_GET_ITEM(h, 1);
+            std::vector<int> kids;
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(ps); ++i) {
+                PyObject *q = PyTuple_GET_ITEM(ps, i);
+                Node in;
+                if (!PyTuple_Check(q) || PyTuple_GET_SIZE(q) != 3 || !get_ll(PyTuple_GET_ITEM(q, 1), &in.k)
+                    || !get_ll(PyTuple_GET_ITEM(q, 2), &in.hi)) return bad();
+                int l = build(m, PyTuple_GET_ITEM(q, 0));
+                if (l < 0) return bad();
+                in.op = IN;
+                in.left = l;
+                m.nodes.push_back(in);
+                kids.push_back((int)m.nodes.size() - 1);
+            }
+            n.op = ALL;
+            n.kids = kids;
         } else if (streq(kind, "in") && sz == 4) {
             // часть «да/нет»: («in», часть, lo, hi) — значение части в [lo, hi]
             if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k) || !get_ll(PyTuple_GET_ITEM(h, 3), &n.hi)) return bad();
@@ -260,6 +279,15 @@ bool eval(const Model &m, int ni, const Ctx &c, Code *out) {
         v = lookup(c.counts, n.xint, n.xk, 0);
         if (n.in_test) return atom_code(0 < v && (n.k_none || v <= n.k), out);
         return atom_code(pymod(v, n.k), out);
+    case ALL: {
+        bool ok = true;                          // все части (без короткого замыкания:
+        for (int ki : n.kids) {                  // «вне рамок» любой — считает Python)
+            Code l;
+            if (!eval(m, ki, c, &l)) return false;
+            ok = ok && l == (Code)(OFFSET + 2);  // код «да» = atom_code(1)
+        }
+        return atom_code(ok, out);
+    }
     case IN: {
         Code l;
         if (!eval(m, n.left, c, &l)) return false;

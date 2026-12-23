@@ -51,7 +51,7 @@ class Passability:
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
-                 binarize=False):
+                 binarize=False, ritual=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -74,6 +74,15 @@ class Passability:
         # Свёртки — новые части наравне с прочими (их судит опыт, склейки собираются и
         # из них), пересчитываются каждые 25 попыток: граница уточняется с опытом
         self.binarize, self.binary = binarize, []
+        # ритуал (шаг 4.38): от частного к общему (Find-S). Правило — «И» частей, значит,
+        # при каждом проходе верна каждая часть, и «всё было как при проходах» — тоже
+        # правило, самое узкое из тех, что не противоречат удачам: в руках тот же ключ,
+        # кнопки нажаты в том же порядке, не раньше, не реже. Его можно повторить — и
+        # получить новые проходы. Каждый проход его обобщает (лишнее уходит, границы
+        # шире); пока проходов один-два, склейку из четырёх частей по ним не собрать, а
+        # ритуал — уже можно. Фаза цикла в него не входит: по одному проходу период не
+        # угадать, а все периоды сразу (2..16) совпадают раз в сотни шагов
+        self.ritual, self.rite = ritual, None
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -152,6 +161,12 @@ class Passability:
             if kind == "in":                 # часть «да/нет»: значение части в [lo, hi]
                 v = Passability._cond(h[1], inv, ctx)
                 return not isinstance(v, str) and h[2] <= v <= h[3]
+            if kind == "all":                # ритуал: каждая часть в своём отрезке
+                for a, lo, hi in h[1]:
+                    v = Passability._cond(a, inv, ctx)
+                    if isinstance(v, str) or not lo <= v <= hi:
+                        return False
+                return True
         return h in inv
 
     @staticmethod
@@ -276,6 +291,68 @@ class Passability:
         self.binary = made
         self._short = None
 
+    def _rite(self):
+        """Ритуал из всех проходов: каждая часть-кандидат, верная (в своём отрезке) при
+        каждом проходе. Кандидаты — над ориентирами, что агент видел: несу предмет; X после
+        моего прохода; X после Y и НЕ X после Y (если обе нажаты: иначе это лишь «ничего не
+        нажимал»); шаги после X — не дальше; X после прохода — не реже; нечётное число
+        раз; Y позже X — не больше чем на."""
+        pos = [(inv, ctx) for inv, moved, ctx in self.hist if moved]
+        if not pos:
+            return None
+        marks = sorted(self.marks)
+        cands = [(i, "true") for i in sorted(set.intersection(*(set(inv) for inv, _ in pos)), key=str)]
+        for x in marks:
+            cands += [(("order", x), "true"), (("since", x, self.periods), "le"),
+                      (("count", x, COUNT), "ge"), (("prog", ("n", x), ("mod", 2)), "odd")]
+            cands += [(("after", x, y), "eq") for y in marks if y != x]
+        parts = []
+        for a, how in cands:
+            vs = [self._cond(a, inv, ctx) for inv, ctx in pos]
+            if any(isinstance(v, str) for v in vs):
+                continue
+            lo, hi = min(vs), max(vs)
+            if how == "true":
+                if lo:                                   # верно при каждом проходе
+                    parts.append((a, 1, 1))
+            elif how == "odd":
+                if lo == hi == 1:                        # нечётно при каждом проходе
+                    parts.append((a, 1, 1))
+            elif how == "eq":
+                # «НЕ X после Y» — только если обе кнопки были нажаты при каждом проходе:
+                # иначе это просто «ничего не нажимал», а не условие
+                if lo == hi and (lo or all(NEVER < ctx["last"].get(a[1], NEVER) and
+                                           NEVER < ctx["last"].get(a[2], NEVER) for _, ctx in pos)):
+                    parts.append((a, int(lo), int(lo)))
+            elif how == "le":
+                if hi < a[2]:                            # не дальше hi шагов назад
+                    parts.append((a, 0, int(hi)))
+            elif lo > 0:                                 # счёт: не реже lo
+                parts.append((a, int(lo), a[2]))
+        for x in marks:                                  # промежуток: Y позже X не больше чем на k
+            for y in marks:
+                if x == y:
+                    continue
+                dt = [ctx["last"].get(y, NEVER) - ctx["last"].get(x, NEVER) for _, ctx in pos]
+                if all(NEVER < ctx["last"].get(x, NEVER) for _, ctx in pos) and all(0 < d <= 32 for d in dt):
+                    parts.append((("prog", ("dt", y, x), ("in", max(dt))), 1, 1))
+        return ("all", tuple(parts)) if parts else None
+
+    def _rerite(self):
+        """Новый проход — ритуал обобщается: прежний уходит, на его место — новый. Его
+        опыт и потери — по прожитому, задним числом: проходы внутри по построению, и он
+        выглядит лучше, чем был бы по ходу. Так и задумано — это и ведёт агента повторять
+        удачу. Честные потери по ходу проверены: уровень 9 — 19 из 40 миров против 27"""
+        new = self._rite()
+        if new == self.rite:
+            return
+        if self.rite is not None:
+            self.hyps.pop(self.rite, None)
+        self.rite = new
+        if new is not None:
+            self.add_item(new)
+        self._short = None
+
     def _recall(self):
         """Собрать склейки знакомых форм из лучших частей нужных видов (по 3 на часть
         у пары, по 2 у тройки). Судит их опыт, как любые другие; лишние уберёт пересборка."""
@@ -305,7 +382,7 @@ class Passability:
         из лучших простых (с изобретёнными и фазой цикла). Тройка остаётся, только если
         объясняет опыт хотя бы на нат лучше пары (бритва Оккама: лишняя часть дробит опыт
         на клетки, и без настоящей пользы потери от этого растут)."""
-        best = self.best()
+        best = self.best_rule()
         if not (isinstance(best, tuple) and best[0] == "and") or len(self.hist) < 30:
             return
         have = self.parts(best)
@@ -499,7 +576,9 @@ class Passability:
                         # «Y после X» — то же разбиение опыта, что «X после Y»: одна из двух
                         if x != y and ("after", x, y) not in self.hyps and ("after", y, x) not in self.hyps:
                             self.add_item(("after", x, y))
-        if self.timed and self.compose:
+        if self.ritual and self.timed and self.grammar and (moved or self.learns % 25 == 0):
+            self._rerite()                       # и раз в 25 попыток: ориентиры новые,
+        if self.timed and self.compose:          # проход мог быть до режима времени
             self.learns += 1
             if self.learns % 25 == 0:
                 if self.invent and self.grammar and self.learns % 50 == 0:
@@ -590,6 +669,11 @@ class Passability:
 
     def best(self):
         return min(self.hyps.items(), key=lambda kv: kv[1]["loss"])[0]
+
+    def best_rule(self):
+        """Лучшая гипотеза, кроме ритуала (шаг 4.38): ритуал — подмостки, «как было при
+        проходах»; правило из частей учится дальше рядом с ним."""
+        return min((n for n in self.hyps if kind(n) != "all"), key=lambda n: self.hyps[n]["loss"])
 
     def rivals(self, margin):
         """Гипотезы, которые отстают от лучшей не больше чем на margin (в натах)."""
@@ -693,6 +777,20 @@ class Passability:
                 w = "" if test[1] is None else f" не больше чем на {test[1]} шаг."
                 return f"«{names[e[1]]}» позже {b}{w} (придумал сам)"
             return f"число «{names[e[1]]}» после прохода mod {test[1]} (придумал сам)"
+        if n[0] == "all":
+            def one(a, lo, hi):
+                if not isinstance(a, tuple):
+                    return f"несу «{names[a]}»"
+                if a[0] == "since":
+                    return f"«{names[a[1]]}» не дальше {hi} шагов назад"
+                if a[0] == "count":
+                    return f"«{names[a[1]]}» после прохода не меньше {lo} раз"
+                if a[0] == "after" and not lo:
+                    return f"НЕ «{names[a[1]]}» после «{names[a[2]]}»"
+                if a[0] == "prog" and a[1][0] == "n":
+                    return f"«{names[a[1][1]]}» после прохода {'нечётное' if lo else 'чётное'} число раз"
+                return Passability.name_text(a, names)
+            return "как при проходах: " + "; ".join(one(*p) for p in n[1])
         if n[0] == "in":
             a, lo, hi = n[1], n[2], n[3]
             if a[0] == "t":
@@ -707,7 +805,7 @@ class Passability:
     def describe(self, names):
         """Какая гипотеза победила — человеческим языком."""
         name, h = min(self.hyps.items(), key=lambda kv: kv[1]["loss"])
-        if isinstance(name, tuple) and name[0] in ("and", "order", "after", "count", "prog", "in"):
+        if isinstance(name, tuple) and name[0] in ("and", "order", "after", "count", "prog", "in", "all"):
             ok = [c for c, v in h["counts"].items() if v[1] and v[0] > v[1] / 2]
             return f"зависит от: {self.name_text(name, names)}; проходимо при {ok}"
         if name is None:

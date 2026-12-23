@@ -47,7 +47,7 @@ class TestNative(unittest.TestCase):
         девается предмет», оптимизм, смесь, забывание (тогда предсказание — на Python)."""
         for extra in ({"grammar": False, "invent": False, "grow": False, "probe": 0.0},
                       {"trail": False, "drop": False}, {"optimism": 1.0}, {"mix": 2.0},
-                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}):
+                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}):
             with self.subTest(**extra):
                 self.same(dict(CUR, **extra), lambda: ENVS["лаборатория"][0](4), 300)
         self.same(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)
@@ -64,6 +64,20 @@ class TestNative(unittest.TestCase):
         live(a, curriculum.world(104, 8)[0], 1500)
         pt = a.pass_[RIDDLE]
         self.assertTrue(any(isinstance(n, tuple) and n[0] == "in" for n in pt.hyps))
+        self.assertIsNotNone(pt.gain_model())
+
+    def test_ritual(self):
+        """Ритуал (шаг 4.38): C++ = Python в мире уровня 9, и ритуал правда в модели."""
+        from asi import curriculum
+        from asi.agents.envs import RIDDLE
+        cfg = dict(CUR, ritual=True)
+        self.same(cfg, lambda: curriculum.world(109, 9)[0], 1500)
+        a = C.CausalAgent(seed=109, **cfg)
+        from asi.arena import live
+        live(a, curriculum.world(109, 9)[0], 1500)
+        pt = a.pass_[RIDDLE]
+        self.assertIsNotNone(pt.rite)
+        self.assertIn(pt.rite, pt.hyps)
         self.assertIsNotNone(pt.gain_model())
 
     def test_predict_matches(self):
