@@ -1,7 +1,7 @@
 """Мир растёт вместе с агентом: открытый учебный план (шаг 4.36).
 
-    python -m asi.curriculum                       # 4 жизни по 20 дней, засев от даты
-    python -m asi.curriculum --lives 4 --days 20 --seed 7000
+    python -m asi.curriculum                       # 4 жизни по 26 дней, засев от даты
+    python -m asi.curriculum --lives 4 --days 26 --seed 7000
 
 Непрерывная жизнь (asi/life.py) в мирах одной сложности — повторение: к третьему дню агент
 знает все слова, а каждое правило понимает за день. Здесь мир дня зависит от уровня:
@@ -153,7 +153,7 @@ def main():
     import json
     ap = argparse.ArgumentParser()
     ap.add_argument("--lives", type=int, default=4)
-    ap.add_argument("--days", type=int, default=20)
+    ap.add_argument("--days", type=int, default=26)   # 13 уровней × 2 дня — весь план
     ap.add_argument("--seed", type=int, help="первая жизнь (по умолчанию — от даты)")
     a = ap.parse_args()
     cfg = json.loads((ROOT / "agents" / "improved.json").read_text())["config"]

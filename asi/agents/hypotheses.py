@@ -51,7 +51,7 @@ class Passability:
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
-                 binarize=False, ritual=False):
+                 binarize=False, ritual=False, bounds=0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -83,6 +83,13 @@ class Passability:
         # ритуал — уже можно. Фаза цикла в него не входит: по одному проходу период не
         # угадать, а все периоды сразу (2..16) совпадают раз в сотни шагов
         self.ritual, self.rite = ritual, None
+        # две границы (шаг 4.39, исключение кандидатов): ритуал — узкая граница S, его
+        # обобщают проходы. bounds >= 1: отказ ВНУТРИ ритуала значит, что в нём не хватает
+        # части, — ищется фаза цикла с отрезком, что отделяет такие отказы от всех проходов.
+        # bounds >= 2: широкая граница G — самое короткое подмножество условий ритуала,
+        # которому противоречит каждый отказ (жадное покрытие). Её проще повторить, и
+        # каждая попытка между границами учит: проход сужает S, отказ добавляет к G условие
+        self.bounds, self.rite_g = bounds, None
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -336,7 +343,74 @@ class Passability:
                 dt = [ctx["last"].get(y, NEVER) - ctx["last"].get(x, NEVER) for _, ctx in pos]
                 if all(NEVER < ctx["last"].get(x, NEVER) for _, ctx in pos) and all(0 < d <= 32 for d in dt):
                     parts.append((("prog", ("dt", y, x), ("in", max(dt))), 1, 1))
+        if self.bounds and parts:
+            phase = self._missing_phase(pos, parts)
+            if phase is not None:
+                parts.append(phase)
         return ("all", tuple(parts)) if parts else None
+
+    def _missing_phase(self, pos, parts, least=2):
+        """Отказы внутри ритуала: верны все его части, а дверь не пустила — части не
+        хватает. Фаза цикла t mod P: отрезок от проходов, расширенный на значения, при
+        которых внутри ритуала отказов не было (они ничему не противоречат). Берётся
+        период, что отделяет больше всего таких отказов (не меньше least)."""
+        fails = [ctx for inv, moved, ctx in self.hist if not moved and self._inside(parts, inv, ctx)]
+        if len(fails) < least:
+            return None
+        best = None
+        for period in range(2, self.periods + 1):
+            vs = [c["t"] % period for _, c in pos]
+            bad = {c["t"] % period for c in fails}
+            lo, hi = min(vs), max(vs)
+            if any(lo <= v <= hi for v in bad):
+                continue                         # отказ внутри отрезка проходов
+            while lo > 0 and lo - 1 not in bad:
+                lo -= 1
+            while hi < period - 1 and hi + 1 not in bad:
+                hi += 1
+            cut = sum(not lo <= c["t"] % period <= hi for c in fails)
+            key = (cut, -(hi - lo + 1) / period)
+            if cut >= least and (best is None or key > best[0]):
+                best = (key, (("t", period), lo, hi))
+        return best and best[1]
+
+    def _inside_bound(self, inv, ctx):
+        """Отказ внутри внешней границы (G, а без неё — ритуала; G нет — значит, «всегда»):
+        границы надо пересчитать. Вызывается после learn, так что это отказ."""
+        if not self.bounds or self.rite is None or self.hist[-1][1]:
+            return False
+        if self.bounds >= 2:
+            return self.rite_g is None or self._cond(self.rite_g, inv, ctx)
+        return self._cond(self.rite, inv, ctx)
+
+    def _inside(self, parts, inv, ctx):
+        for a, lo, hi in parts:
+            v = self._cond(a, inv, ctx)
+            if isinstance(v, str) or not lo <= v <= hi:
+                return False
+        return True
+
+    def _general(self, rite):
+        """Широкая граница G: из условий ритуала — самые нужные, пока каждый отказ (из тех,
+        которым ритуал противоречит) не противоречит и им. Жадно: условие, которому
+        противоречит больше всего ещё не объяснённых отказов."""
+        parts = rite[1]
+        fails = [(inv, ctx) for inv, moved, ctx in self.hist if not moved]
+        miss = {i: set() for i in range(len(parts))}
+        for j, (inv, ctx) in enumerate(fails):
+            for i, (a, lo, hi) in enumerate(parts):
+                v = self._cond(a, inv, ctx)
+                if isinstance(v, str) or not lo <= v <= hi:
+                    miss[i].add(j)
+        left = set().union(*miss.values())
+        chosen = []
+        while left:
+            i = max(miss, key=lambda i: (len(miss[i] & left), -i))
+            chosen.append(i)
+            left -= miss[i]
+        if not chosen:
+            return None                          # отказов нет: G — «всегда», это «ни от чего»
+        return ("all", tuple(parts[i] for i in sorted(chosen)))
 
     def _rerite(self):
         """Новый проход — ритуал обобщается: прежний уходит, на его место — новый. Его
@@ -344,13 +418,15 @@ class Passability:
         выглядит лучше, чем был бы по ходу. Так и задумано — это и ведёт агента повторять
         удачу. Честные потери по ходу проверены: уровень 9 — 19 из 40 миров против 27"""
         new = self._rite()
-        if new == self.rite:
-            return
-        if self.rite is not None:
-            self.hyps.pop(self.rite, None)
-        self.rite = new
-        if new is not None:
-            self.add_item(new)
+        g = self._general(new) if self.bounds >= 2 and new else None
+        keep = {new, g}
+        for old in (self.rite, self.rite_g):     # прежние границы, если их больше нет
+            if old is not None and old not in keep:
+                self.hyps.pop(old, None)
+        for item in (new, g):                    # G может совпасть с S — одна гипотеза
+            if item is not None:
+                self.add_item(item)
+        self.rite, self.rite_g = new, g
         self._short = None
 
     def _recall(self):
@@ -576,7 +652,8 @@ class Passability:
                         # «Y после X» — то же разбиение опыта, что «X после Y»: одна из двух
                         if x != y and ("after", x, y) not in self.hyps and ("after", y, x) not in self.hyps:
                             self.add_item(("after", x, y))
-        if self.ritual and self.timed and self.grammar and (moved or self.learns % 25 == 0):
+        if self.ritual and self.timed and self.grammar and (
+                moved or self.learns % 25 == 0 or self._inside_bound(inv, ctx)):
             self._rerite()                       # и раз в 25 попыток: ориентиры новые,
         if self.timed and self.compose:          # проход мог быть до режима времени
             self.learns += 1

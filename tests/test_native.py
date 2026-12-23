@@ -47,7 +47,7 @@ class TestNative(unittest.TestCase):
         девается предмет», оптимизм, смесь, забывание (тогда предсказание — на Python)."""
         for extra in ({"grammar": False, "invent": False, "grow": False, "probe": 0.0},
                       {"trail": False, "drop": False}, {"optimism": 1.0}, {"mix": 2.0},
-                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}):
+                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}):
             with self.subTest(**extra):
                 self.same(dict(CUR, **extra), lambda: ENVS["лаборатория"][0](4), 300)
         self.same(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)
@@ -57,7 +57,8 @@ class TestNative(unittest.TestCase):
         и свёртки правда попадают в модель, которую считает C++."""
         from asi import curriculum
         from asi.agents.envs import RIDDLE
-        cfg = dict(CUR, binarize=True)
+        # меряются сами свёртки: ритуал и границы (4.38–4.39) их откладывают на потом
+        cfg = dict(CUR, binarize=True, ritual=False, bounds=0)
         self.same(cfg, lambda: curriculum.world(104, 8)[0], 1500)
         a = C.CausalAgent(seed=104, **cfg)
         from asi.arena import live
@@ -72,6 +73,7 @@ class TestNative(unittest.TestCase):
         from asi.agents.envs import RIDDLE
         cfg = dict(CUR, ritual=True)
         self.same(cfg, lambda: curriculum.world(109, 9)[0], 1500)
+        self.same(dict(cfg, bounds=2), lambda: curriculum.world(213, 9)[0], 1500)   # фаза в ритуале
         a = C.CausalAgent(seed=109, **cfg)
         from asi.arena import live
         live(a, curriculum.world(109, 9)[0], 1500)

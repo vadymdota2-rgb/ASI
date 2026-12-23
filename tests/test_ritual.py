@@ -9,8 +9,8 @@ from asi.agents.hypotheses import Passability
 ME = 20
 
 
-def door():
-    p = Passability(periods=16, events=True, compose=True, grammar=True, ritual=True)
+def door(bounds=0):
+    p = Passability(periods=16, events=True, compose=True, grammar=True, ritual=True, bounds=bounds)
     p.timed = True
     p.marks.update({BUTTON, BUTTON2, BUTTON3})
     return p
@@ -57,6 +57,33 @@ class TestRitual(unittest.TestCase):
         for inv, c in seen:
             self.assertTrue(p._cond(p.rite, inv, c))
         self.assertEqual(p.best_rule(), min((n for n in p.hyps if n != p.rite), key=lambda n: p.hyps[n]["loss"]))
+
+    def test_missing_phase(self):
+        """Дверь пускает при t mod 10 < 5: отказы внутри ритуала (всё как при проходе, а
+        не пустила) — ритуал получает фазу, и отрезок шире проходов (до отказов)."""
+        p = door(bounds=1)
+        for i in range(12):
+            t = 10 * i + (2 if i % 2 == 0 else 7)
+            p.learn(frozenset({KEY}), t % 10 < 5, ctx(t, {BUTTON: t - 3}, {BUTTON: 1}))
+        parts = {a: (lo, hi) for a, lo, hi in p.rite[1]}
+        phases = {a: v for a, v in parts.items() if isinstance(a, tuple) and a[0] == "t"}
+        self.assertEqual(len(phases), 1)
+        (a, (lo, hi)), = phases.items()
+        for inv, moved, c in p.hist:              # ритуал с фазой отделяет все отказы
+            self.assertEqual(p._cond(p.rite, inv, c), moved)
+        self.assertLessEqual(lo, 2)
+
+    def test_general_bound(self):
+        """Широкая граница: из условий ритуала — те, без которых не объяснить отказы."""
+        p = door(bounds=2)
+        p.learn(frozenset({KEY}), True, ctx(100, {BUTTON: 97, BUTTON2: 95}, {BUTTON: 1, BUTTON2: 1}))
+        # отказы: без ключа (всё прочее как при проходе) — ключ нужен
+        for t in (130, 160, 190):
+            p.learn(frozenset(), False, ctx(t, {BUTTON: t - 3, BUTTON2: t - 5}, {BUTTON: 1, BUTTON2: 1}))
+        g = {a for a, _, _ in p.rite_g[1]}
+        self.assertEqual(g, {KEY})
+        self.assertIn(p.rite_g, p.hyps)
+        self.assertTrue(g < {a for a, _, _ in p.rite[1]})
 
     def test_off_by_default(self):
         p = Passability(periods=16, events=True, compose=True, grammar=True)
