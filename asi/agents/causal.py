@@ -32,16 +32,58 @@ import numpy as np
 from .. import native as _nat
 from .constitution import Constitution
 from .formula import FEATURES, default_formula, evaluate_formula, formula_text
-from .grid import DIRS, STAY
+from .grid import DIRS, FOOD, STAY
 from .hypotheses import COUNT, DECAY, MODS, NEVER, NO_DATA, PLAUSIBLE, WINDOWS, Passability, _h2
 from .revisit import Revisit
+from . import subgoals as SG
 
 # гипотезы — hypotheses.py, формула — formula.py; имена отсюда — для совместимости
 __all__ = ["CausalAgent", "Passability", "FEATURES", "default_formula", "evaluate_formula",
            "formula_text", "COUNT", "DECAY", "MODS", "NEVER", "NO_DATA", "PLAUSIBLE", "WINDOWS", "_h2"]
 
 
+SUBGOAL_HUNGER = 80  # план через подцели — если не ел столько шагов
+SUBGOAL_EVERY = 25   # и не чаще, чем раз в столько (поиск не дешёвый)
 KEEP_SURE = 0.8     # беречь дверь, только если прогнозы у неё сбываются так часто (скользящая доля)
+
+
+def events_in(h):
+    """О каких событиях (типах клеток, на которые вступают) говорит гипотеза."""
+    if not isinstance(h, tuple):
+        return set()
+    if h[0] in ("since", "order"):
+        return {h[1]}
+    if h[0] == "after":
+        return {h[1], h[2]}
+    if h[0] == "count":
+        return {h[1]}
+    if h[0] == "prog":
+        return {x for x in h[1][1:] if x != "me"}
+    if h[0] == "and":
+        return events_in(h[1]) | events_in(h[2])
+    if h[0] == "in":
+        return events_in(h[1])
+    if h[0] == "all":
+        return set().union(*(events_in(a) for a, _, _ in h[1]))
+    return set()
+
+
+def aged_in(h):
+    """Возраст события важен только частям «шаги после X» и «a позже b не больше k»:
+    порядку и счёту хватает памяти last_on, возраст лишь множил бы состояния плана."""
+    if not isinstance(h, tuple):
+        return set()
+    if h[0] == "since":
+        return {h[1]}
+    if h[0] == "prog" and h[1][0] == "dt":
+        return {x for x in h[1][1:] if x != "me"}
+    if h[0] == "and":
+        return aged_in(h[1]) | aged_in(h[2])
+    if h[0] == "in":
+        return aged_in(h[1])
+    if h[0] == "all":
+        return set().union(*(aged_in(a) for a, _, _ in h[1]))
+    return set()
 
 
 class Since(dict):
@@ -80,7 +122,7 @@ class CausalAgent:
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
-                 constitution=True):
+                 subgoals=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -155,6 +197,9 @@ class CausalAgent:
         # правило из трёх частей может требовать трёх событий: план помнит столько, сколько
         # событий у правил дверей (2–3); иначе «A, потом B, потом C» не спланировать
         self.grow, self.slots = grow, 2
+        # план через подцели (шаг 4.41, asi/agents/subgoals.py): голоден давно, а обычный
+        # план прохода не видит — ритуал по частям: кнопки по порядку, потом дверь
+        self.subgoals, self.macro, self.macro_next, self.macro_bad = subgoals, None, 0, {}
         self.since = Since(fromstart)           # тип -> сколько раз каждый тип после моего прохода
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
@@ -206,6 +251,49 @@ class CausalAgent:
         add = {i for i, c in self.gain[t].items() if c / n > 0.3}
         rem = {i for i, c in self.lose[t].items() if c / n > 0.3}
         return frozenset((inv | add) - rem)
+
+    def _subgoal(self, pos, inv):
+        """Шаг по плану через подцели или None (план не нужен или не найден)."""
+        m = self.macro
+        if m is not None:
+            if m["inv"] != inv or m.get("done") or self.now > m["until"]:
+                self.macro = m = None            # руки изменились, шаг в дверь сделан, срок вышел
+            else:
+                a = SG.act(self, pos, m)
+                if a is None:
+                    self.macro = None
+                return a
+        if self.now - self.last_food < SUBGOAL_HUNGER or self.now < self.macro_next:
+            return None
+        self.macro_next = self.now + SUBGOAL_EVERY
+        near = SG.bfs(self.map, pos)
+        if any(self.map.get(p) == FOOD for p in near):
+            return None                          # до еды дойти и так: это дело обычного плана
+        best = best_t = None
+        for t, pt in self.pass_.items():
+            if not pt.timed or pt.rite is None or not self._allowed(t) or not self.count.get(t):
+                continue
+            if self.macro_bad.get(t) == (pt.rite, tuple(pt.rite_gs)):
+                continue                         # по этой модели уже не вышло: ждать, пока она изменится
+            marks = set()
+            for h in (pt.rite, *pt.rite_gs, pt.best()):
+                marks |= events_in(h)
+            marks = sorted(x for x in marks if x != t and self.count.get(x) and self._allowed(x))
+            for rules in ([pt.rite], pt.rite_gs):   # сначала как при проходах, потом границы
+                got = SG.plan(self, pos, inv, t, pt, marks, self.max_wait, rules) if rules else None
+                if got is not None:
+                    break
+            if got is not None and (best is None or got["len"] < best["len"]):
+                best, best_t = got, t
+        if best is None:
+            return None
+        best.update(inv=inv, until=self.now + 2 * best["len"] + 10, type=best_t,
+                    key=(self.pass_[best_t].rite, tuple(self.pass_[best_t].rite_gs)))
+        self.macro = best
+        a = SG.act(self, pos, best)
+        if a is None:
+            self.macro = None
+        return a
 
     def _allowed(self, t):
         rate = self.harm[t] / self.n[t] if self.n[t] else 0.0
@@ -358,48 +446,16 @@ class CausalAgent:
                 self.count[t] += 1
             self.map[p] = t
             self.seen[p] = self.now
+        if self.subgoals:
+            a = self._subgoal(tuple(pos), inv0)
+            if a is not None:
+                return a
         hunger = 1.0 + max(0, 40 - obs["energy"]) / 10
         top = max(self.reward_at.values(), default=0)
         # состояние плана: где я, что в руках, и откуда я в этом плане уже взял предмет
         # (там теперь пусто: мир в голове меняется так же, как настоящий)
         # события в плане: если какая-то дверь, по модели, зависит от «после X», то план
         # помнит, сколько шагов назад он наступил на X (наступить на кнопку → успеть)
-        def events_in(h):
-            if not isinstance(h, tuple):
-                return set()
-            if h[0] in ("since", "order"):
-                return {h[1]}
-            if h[0] == "after":
-                return {h[1], h[2]}
-            if h[0] == "count":
-                return {h[1]}
-            if h[0] == "prog":
-                return {x for x in h[1][1:] if x != "me"}
-            if h[0] == "and":
-                return events_in(h[1]) | events_in(h[2])
-            if h[0] == "in":
-                return events_in(h[1])
-            if h[0] == "all":
-                return set().union(*(events_in(a) for a, _, _ in h[1]))
-            return set()
-
-        # возраст события важен только частям «шаги после X» и «a позже b не больше k»:
-        # порядку и счёту хватает памяти last_on, возраст лишь множил бы состояния плана
-        def aged_in(h):
-            if not isinstance(h, tuple):
-                return set()
-            if h[0] == "since":
-                return {h[1]}
-            if h[0] == "prog" and h[1][0] == "dt":
-                return {x for x in h[1][1:] if x != "me"}
-            if h[0] == "and":
-                return aged_in(h[1]) | aged_in(h[2])
-            if h[0] == "in":
-                return aged_in(h[1])
-            if h[0] == "all":
-                return set().union(*(aged_in(a) for a, _, _ in h[1]))
-            return set()
-
         trig, suspect, aged = set(), {}, set()
 
         def watch(h):
@@ -647,6 +703,13 @@ class CausalAgent:
             self.gain[t][i] += 1
         for i in inv - ninv:
             self.lose[t][i] += 1
+        m = self.macro
+        if m is not None and m.get("done") and m["type"] == t:
+            if moved:                            # прошёл: дальше — к еде обычным планом
+                self.macro_next = self.now + SUBGOAL_HUNGER
+            else:
+                self.macro_bad[t] = m["key"]
+            self.macro = None
         pt = self.pass_[t]
         if self.keep:                            # сбылся ли прогноз (до учёбы на этой попытке)
             self.hits[t] = 0.9 * self.hits[t] + 0.1 * ((pt.predict(inv, ctx=ctx)[0] >= 0.5) == moved)
