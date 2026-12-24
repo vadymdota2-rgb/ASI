@@ -5,7 +5,9 @@
  "compose": 1,
  "doubt": 1,
  "forget": 3,
- "hyper": 1,
+ "fromstart": 1,
+ "hyper": 2,
+ "landmarks": 1,
  "mix": 2,
  "optimism": 2,
  "trail": 1
