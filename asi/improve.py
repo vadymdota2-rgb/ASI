@@ -47,7 +47,7 @@ DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
            "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False,
            "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False, "optimism": 0.0, "mix": 0.0, "hyper": 0.0, "think": 0,
-           "grammar": False, "invent": False, "grow": False, "probe": 0.0, "recall": 0, "verify": 0.0, "humble": False, "fit": False, "regrow": False,
+           "grammar": False, "invent": False, "grow": False, "probe": 0.0, "recall": 0, "verify": 0.0, "humble": False, "tolerant": False, "fit": False, "regrow": False,
            "retest": False, "keep": 0, "carry": False, "binarize": False, "ritual": False, "bounds": 0,
            "fromstart": False, "subgoals": False, "trials": False, "split": False, "beyond": False, "landmarks": 2}
 # что можно менять и в каких пределах
@@ -76,6 +76,7 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "probe": (0.0, (2.0, 4.0)),           # опыты: план следит за событиями правдоподобных гипотез
          "verify": (0.0, (1.0, 2.0)),          # удивление — проверить перемену, а не стирать знание сразу
          "humble": (False, (True,)),           # порог перемены — на каждую часть правила, в которое верю (4.45)
+         "tolerant": (False, (True,)),         # фаза ритуала — по самим проходам, если другая часть мешает (4.46)
          "fit": (False, (True,)),              # граница окна «a позже b не больше k» — из опыта
          "regrow": (False, (True,)),           # где появляется видимое — из опыта (шаг 4.28)
          "retest": (False, (True,)),           # где меняется скрытое: старый опыт стоит перепроверить (4.29)
@@ -92,7 +93,7 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "landmarks": (2, (4,))}               # ориентир — тип, у которого на карте до N клеток (4.44)
 # think (предел состояний плана за шаг) — ручка скорости, а не ума: её не ищут, она
 # ставится вручную после проверки «результат тот же» (шаг 4.15)
-BOOLS = {"events", "humble", "compose", "clean", "trail", "drop", "grammar", "invent", "grow", "fit",
+BOOLS = {"events", "humble", "tolerant", "compose", "clean", "trail", "drop", "grammar", "invent", "grow", "fit",
          "regrow", "retest", "carry", "binarize", "ritual", "fromstart", "subgoals", "trials", "split", "beyond"}
 INTS = {"stale", "horizon", "periods", "doubt"}
 # способности, принятые по правилу способностей (шаги 4.17–4.22): их польза — на новых

@@ -29,6 +29,8 @@ NEVER = -10**9
 VERIFY_WINDOW = 20              # сколько попыток новичок (проверка перемены) соревнуется
 
 
+PHASE_PASSES = 8               # терпимая фаза: не меньше стольких проходов
+PHASE_EVIDENCE = 8.0           # и стольких нат доказательства (−m·ln q)
 BINARY_PASSES = 8              # с какого числа проходов часть сворачивается в «да/нет»
 
 
@@ -51,7 +53,7 @@ class Passability:
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
-                 binarize=False, ritual=False, bounds=0, humble=False):
+                 binarize=False, ritual=False, bounds=0, humble=False, tolerant=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -133,6 +135,10 @@ class Passability:
         # выученное не до конца, раз за разом «менялось» и стиралось (уровень 13: 4 ложные
         # перемены за жизнь), а простое правило «ключ — дверь» меняется так же быстро
         self.humble = humble
+        # терпимость (шаг 4.46): недостающая фаза ищется и тогда, когда внутри ритуала
+        # есть отказы в фазах проходов — их бывает причиной другая недостающая часть
+        # (чётность нажатий), и две такие части прятали друг друга
+        self.tolerant = tolerant
         # перемены (шаг 4.29): сколько раз новичок победил — перемена правил здесь
         # подтвердилась (не первое знакомство, а знание, которое перестало быть верным)
         self.changes = 0
@@ -381,6 +387,29 @@ class Passability:
             key = (cut, -(hi - lo + 1) / period)
             if cut >= least and (best is None or key > best[0]):
                 best = (key, (("t", period), lo, hi))
+        if best is None and self.tolerant:
+            return self._phase_of_passes(pos, parts)
+        return best and best[1]
+
+    def _phase_of_passes(self, pos, parts):
+        """Фаза по самим проходам: все они в отрезке [lo, hi] значений t mod P, а попытки
+        внутри ритуала — нет. Если фаза ни при чём, проходы — случайная часть этих попыток,
+        и все m попадут в отрезок с вероятностью q^m (q — доля попыток в нём). Доказательство
+        −m·ln q нат; нужно не меньше PHASE_EVIDENCE и ещё ln(число периодов) за перебор."""
+        if len(pos) < PHASE_PASSES:
+            return None
+        tries = [ctx["t"] for inv, moved, ctx in self.hist if self._inside(parts, inv, ctx)]
+        need = PHASE_EVIDENCE + math.log(max(1, self.periods - 1))
+        best = None
+        for period in range(2, self.periods + 1):
+            vs = [c["t"] % period for _, c in pos]
+            lo, hi = min(vs), max(vs)
+            q = sum(lo <= t % period <= hi for t in tries) / max(1, len(tries))
+            if not 0.0 < q < 1.0:
+                continue
+            evidence = -len(pos) * math.log(q)
+            if evidence >= need and (best is None or evidence > best[0]):
+                best = (evidence, (("t", period), lo, hi))
         return best and best[1]
 
     def _inside_bound(self, inv, ctx):
