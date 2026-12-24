@@ -7,9 +7,9 @@ from asi.agents.hypotheses import VERIFY_WINDOW, Passability
 KEY = 4
 
 
-def model(verify):
+def model(verify, humble=False):
     clock = [0]
-    pt = Passability(surprise=0.1, verify=verify, clock=lambda: clock[0])
+    pt = Passability(surprise=0.1, verify=verify, clock=lambda: clock[0], humble=humble)
     pt.add_item(KEY)
 
     def attempt(inv, moved):
@@ -59,6 +59,38 @@ class TestVerify(unittest.TestCase):
         self.assertIsNone(pt.rival)
         self.assertLess(len(pt.hist), VERIFY_WINDOW)     # старый опыт стёрт
         self.assertGreater(pt.predict(frozenset())[0], 0.5)
+
+
+class TestHumble(unittest.TestCase):
+    """Шаг 4.45: порог перемены — verify нат на каждую часть правила, в которое верю."""
+
+    def test_size(self):
+        pt, attempt = model(1.0, humble=True)
+        teach(attempt)
+        self.assertEqual(pt.best(), KEY)
+        self.assertEqual(pt.size(), 1)                  # «ключ» — одна часть
+        long = ("all", ((KEY, 1, 1), (("t", 4), 0, 1), (("since", KEY, 8), 0, 3)))
+        pt.hyps[long] = dict(pt._fresh(), loss=-100.0)
+        self.assertEqual(pt.size(), 3)
+        pt.hyps[("and", long, ("t", 2))] = dict(pt._fresh(), loss=-200.0)
+        self.assertEqual(pt.size(), 4)                  # склейка «И» раскрывается
+        plain, _ = model(1.0)
+        plain.hyps[long] = dict(plain._fresh(), loss=-100.0)
+        self.assertEqual(plain.size(), 1)               # без скромности — как раньше
+
+    def test_simple_change_still_fast(self):
+        """Правило из одной части меняется так же быстро, как без скромности."""
+        got = []
+        for humble in (False, True):
+            pt, attempt = model(1.0, humble)
+            teach(attempt)
+            attempt(set(), True)
+            n = 0
+            while pt.rival is not None and n < VERIFY_WINDOW:
+                attempt(set(), True)
+                n += 1
+            got.append((n, len(pt.hist)))
+        self.assertEqual(got[0], got[1])
 
 
 if __name__ == "__main__":

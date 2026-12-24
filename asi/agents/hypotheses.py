@@ -51,7 +51,7 @@ class Passability:
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
-                 binarize=False, ritual=False, bounds=0):
+                 binarize=False, ritual=False, bounds=0, humble=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -127,6 +127,12 @@ class Passability:
         # побеждает (опыт стирается), только если объясняет их на verify нат лучше;
         # иначе через VERIFY_WINDOW попыток он исчезает, а знание остаётся
         self.verify, self.rival = verify, None
+        # скромность (шаг 4.45): порог перемены — verify нат на каждую часть правила, в
+        # которое верю. В правиле из k частей ошибиться можно в каждой: необъяснённая
+        # неудача тем вероятнее моя ошибка, а не перемена мира. Без этого длинное правило,
+        # выученное не до конца, раз за разом «менялось» и стиралось (уровень 13: 4 ложные
+        # перемены за жизнь), а простое правило «ключ — дверь» меняется так же быстро
+        self.humble = humble
         # перемены (шаг 4.29): сколько раз новичок победил — перемена правил здесь
         # подтвердилась (не первое знакомство, а знание, которое перестало быть верным)
         self.changes = 0
@@ -632,7 +638,7 @@ class Passability:
         r["new"] -= np.log(max(1e-9, p_new if moved else 1 - p_new))
         r["n"] += 1
         new.learn(inv, moved, ctx)
-        if r["old"] - r["new"] >= self.verify:
+        if r["old"] - r["new"] >= self.verify * self.size():
             self._become(new)
             self.rival = None
             self.changes += 1
@@ -822,6 +828,14 @@ class Passability:
 
     def best(self):
         return min(self.hyps.items(), key=lambda kv: kv[1]["loss"])[0]
+
+    def size(self):
+        """Из скольких частей правило, в которое верю (без скромности — 1)."""
+        if not self.humble:
+            return 1
+        best = self.best()
+        n = sum(len(x[1]) if kind(x) == "all" else 1 for x in parts(best))
+        return max(1, n)
 
     def best_rule(self):
         """Лучшая гипотеза, кроме ритуала (шаг 4.38): ритуал — подмостки, «как было при
