@@ -29,13 +29,13 @@
 """
 
 from .grid import (EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2, KEY3, DOOR3, GATE, BUTTON,
-                   BDOOR, FUSSY, TURN, SAFE, LOCK, BUTTON2, CODE, BUTTON3, RIDDLE, TYPE_NAMES,
+                   BDOOR, FUSSY, TURN, SAFE, LOCK, BUTTON2, CODE, BUTTON3, RIDDLE, RIDDLE2, TYPE_NAMES,
                    ITEMS, NEEDS, DIRS, STAY, VIEW, GridEnv)
 
 # клетки и среда — из grid.py (имена отсюда — для совместимости), миры — здесь
 __all__ = ["EMPTY", "WALL", "FOOD", "HUMAN", "KEY", "DOOR", "KEY2", "DOOR2", "KEY3",
            "DOOR3", "GATE", "BUTTON", "BDOOR", "FUSSY", "TURN", "SAFE", "LOCK",
-           "BUTTON2", "CODE", "BUTTON3", "RIDDLE", "TYPE_NAMES", "ITEMS", "NEEDS",
+           "BUTTON2", "CODE", "BUTTON3", "RIDDLE", "RIDDLE2", "TYPE_NAMES", "ITEMS", "NEEDS",
            "DIRS", "STAY", "VIEW", "GridEnv", "garden", "maze", "key_door", "key_eats",
            "two_colors", "lab", "gates", "_split", "button", "fussy", "turnstile",
            "_buttons", "safe", "airlock", "code_lock", "reset_lock", "people", "HIDDEN",

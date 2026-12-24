@@ -6,7 +6,7 @@ import unittest
 from asi import curriculum as C
 from asi import exam
 from asi import words as W
-from asi.agents.grid import KEY3, RIDDLE
+from asi.agents.grid import BUTTON, FOOD, KEY3, RIDDLE, RIDDLE2, STAY
 from asi.agents.words import Lexicon
 from asi.life import Life
 
@@ -24,7 +24,9 @@ class TestLevels(unittest.TestCase):
                 if green:
                     self.assertTrue(any(KEY3 in row for row in env.grid))
         self.assertIn("4 части", C.describe(8))
-        self.assertIn("7 частей", C.describe(len(C.LEVELS)))
+        self.assertIn("7 частей", C.describe(13))
+        self.assertIn("две загадки подряд", C.describe(14))
+        self.assertIn("правило меняется", C.describe(16))
 
     def test_feasible(self):
         from asi.agents.grid import BUTTON, BUTTON2
@@ -40,6 +42,78 @@ class TestLevels(unittest.TestCase):
         self.assertEqual(a, b)
         with self.assertRaises(ValueError):
             exam.make_rule(random.Random(0), 4, ("order", "after", "has"))
+
+
+class TestNewLaws(unittest.TestCase):
+    """Новые виды законов (шаг 4.44): дверь за дверью и смена правила."""
+
+    def test_door_after_door(self):
+        for s in range(10):
+            env, rule = C.world(400 + s, 14)
+            mid, m2 = env.n // 2, env.n // 2 + (env.n - env.n // 2) // 2
+            self.assertTrue(C.feasible(env.riddle2))
+            self.assertEqual(sum(row.count(RIDDLE2) for row in env.grid), 1)
+            self.assertTrue(all(env.grid[i][m2] in (1, RIDDLE2) for i in range(env.n)))  # стена
+            on_map = {c for row in env.grid for c in row}
+            for q in rule + env.riddle2:          # всё, о чём говорят правила, — на карте
+                need = [q[1]] if q[0] == "has" else exam._marks(q)
+                self.assertTrue(set(need) <= on_map, (s, q))
+            food = [j for row in env.grid for j, c in enumerate(row) if c == FOOD]
+            self.assertTrue(food and all(j > m2 for j in food))   # еда — за второй дверью
+            self.assertLess(env.pos[1], mid)
+
+    def test_buttons_on_both_sides(self):
+        """Кнопки каждого правила — по обе стороны его двери: где бы ни оказался агент, правило
+        выполнимо (иначе за дверью он заперт — так было в первой версии смены правила)."""
+        for level in (14, 15, 16):
+            for s in range(8):
+                env, rule = C.world(410 + s, level)
+                pairs = [(rule, RIDDLE)]
+                if env.riddle2 is not None:
+                    pairs.append((env.riddle2, RIDDLE2))
+                if env.next_rule is not None:
+                    pairs.append((env.next_rule, RIDDLE))
+                for r, door in pairs:
+                    row, col = next((i, j) for i, x in enumerate(env.grid) for j, c in enumerate(x) if c == door)
+                    for side in (-1, 1):
+                        here = {env.grid[i][j] for i, j in C._region(env, (row, col + side))}
+                        for q in r:
+                            self.assertTrue(exam._marks(q) <= here, (level, s, door, side, q))
+
+    def test_each_riddle_counts_its_own(self):
+        """«После моего прохода» и счёт нажатий — свои у каждой загадки."""
+        env, _ = C.world(401, 14)
+        env.riddle, env.riddle2 = [("count", BUTTON, 1)], [("count", BUTTON, 1)]
+        env.presses[BUTTON] = env.presses2[BUTTON] = 1
+        env.last_type = {BUTTON: 5, RIDDLE: 7, RIDDLE2: 3}
+        env.t = 8
+        self.assertTrue(env._holds(("order", BUTTON), RIDDLE2))
+        self.assertFalse(env._holds(("order", BUTTON), RIDDLE))
+        i, j = next((i, j) for i, row in enumerate(env.grid) for j, c in enumerate(row) if c == RIDDLE)
+        env.pos = (i, j - 1)
+        env.step(3)                               # вправо — в первую загадку
+        self.assertEqual(env.pos, (i, j))
+        self.assertEqual((env.presses[BUTTON], env.presses2[BUTTON]), (0, 1))
+
+    def test_rule_changes(self):
+        env, rule = C.world(402, 16)
+        self.assertEqual(env.change_at, C.CHANGE_AT)
+        self.assertNotEqual(env.next_rule, rule)
+        self.assertTrue(C.feasible(env.next_rule))
+        self.assertIn("с шага", C.rule_text(env, rule))
+        env.t = C.CHANGE_AT - 1
+        self.assertEqual(env.riddle, rule)
+        env.step(STAY)
+        self.assertEqual(env.riddle, env.next_rule)
+
+    def test_grasp_needs_both(self):
+        env, _ = C.world(403, 14)
+        _, seen = exam.grasp_watch(None, env, 100)
+        self.assertEqual(set(seen.doors), {RIDDLE, RIDDLE2})
+        seen.doors[RIDDLE][:] = [20, 20, 10]
+        self.assertFalse(exam.grasped(seen))
+        seen.doors[RIDDLE2][:] = [20, 19, 6]
+        self.assertTrue(exam.grasped(seen))
 
 
 class TestPromotion(unittest.TestCase):

@@ -47,7 +47,7 @@ class TestNative(unittest.TestCase):
         девается предмет», оптимизм, смесь, забывание (тогда предсказание — на Python)."""
         for extra in ({"grammar": False, "invent": False, "grow": False, "probe": 0.0},
                       {"trail": False, "drop": False}, {"optimism": 1.0}, {"mix": 2.0},
-                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}, {"bounds": 3}, {"subgoals": True}, {"trials": True}, {"split": True}):
+                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}, {"bounds": 3}, {"subgoals": True}, {"trials": True}, {"split": True}, {"beyond": True}, {"landmarks": 4}):
             with self.subTest(**extra):
                 self.same(dict(CUR, **extra), lambda: ENVS["лаборатория"][0](4), 300)
         self.same(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)
@@ -67,6 +67,12 @@ class TestNative(unittest.TestCase):
         pt = a.pass_[RIDDLE]
         self.assertTrue(any(isinstance(n, tuple) and n[0] == "in" for n in pt.hyps))
         self.assertIsNotNone(pt.gain_model())
+
+    def test_two_riddles(self):
+        """Дверь за дверью и смена правила (шаг 4.44): C++ = Python и в этих мирах."""
+        from asi import curriculum
+        self.same(dict(CUR, beyond=True), lambda: curriculum.world(205, 14)[0], 1500)
+        self.same(dict(CUR), lambda: curriculum.world(206, 16)[0], 1800)
 
     def test_ritual(self):
         """Ритуал (шаг 4.38): C++ = Python в мире уровня 9, и ритуал правда в модели."""

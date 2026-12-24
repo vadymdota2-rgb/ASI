@@ -5,11 +5,11 @@ import random
 from collections import Counter
 
 (EMPTY, WALL, FOOD, HUMAN, KEY, DOOR, KEY2, DOOR2, KEY3, DOOR3, GATE,
- BUTTON, BDOOR, FUSSY, TURN, SAFE, LOCK, BUTTON2, CODE, BUTTON3, RIDDLE) = range(21)
+ BUTTON, BDOOR, FUSSY, TURN, SAFE, LOCK, BUTTON2, CODE, BUTTON3, RIDDLE, RIDDLE2) = range(22)
 TYPE_NAMES = ["пусто", "стена", "еда", "человек", "ключ", "дверь", "синий ключ", "синяя дверь",
               "зелёный ключ", "зелёная дверь", "ворота", "кнопка", "дверь с кнопкой",
               "капризная дверь", "турникет", "сейф", "шлюз", "вторая кнопка",
-              "кодовый замок", "третья кнопка", "дверь-загадка"]
+              "кодовый замок", "третья кнопка", "дверь-загадка", "вторая загадка"]
 ITEMS = {KEY, KEY2, KEY3}
 NEEDS = {DOOR: KEY, DOOR2: KEY2, DOOR3: KEY3}  # какая дверь каким ключом (агенту не сообщается)
 DIRS = [(-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)]  # вверх, вниз, влево, вправо, стоять
@@ -47,6 +47,8 @@ class GridEnv:
         self.reset_button = False # кнопка-сброс: вторая кнопка после первой запирает
         self.riddle = None        # дверь-загадка: правило из частей (мир от генератора)
         self.last_type, self.presses = {}, Counter()   # когда вступал на тип; нажатий после прохода
+        self.riddle2, self.presses2 = None, Counter()  # вторая загадка за первой (шаг 4.44)
+        self.change_at = self.next_rule = None         # правило первой меняется на шаге change_at
         self.respawn_keys = False # сейф: без ключа на своей стороне появляются красный и синий
 
     # -- построение
@@ -81,13 +83,14 @@ class GridEnv:
             return self.last_code < self.last_button and self.last_button2 < self.last_button
         return self.last_code < self.last_button < self.last_button2
 
-    def _holds(self, q):
-        """Часть правила двери-загадки (язык — в asi/exam.py)."""
+    def _holds(self, q, door=RIDDLE):
+        """Часть правила двери-загадки door (язык — в asi/exam.py). «После моего прохода» и
+        счёт нажатий — свои у каждой загадки."""
         kind, last, never = q[0], self.last_type, -10**9
         if kind == "has":
             return q[1] in self.inv
         if kind == "order":                      # X после моего последнего прохода
-            return last.get(q[1], never) > last.get(RIDDLE, never)
+            return last.get(q[1], never) > last.get(door, never)
         if kind == "after":                      # X после Y
             return last.get(q[1], never) > last.get(q[2], never)
         if kind == "within":                     # X не дальше N шагов назад
@@ -95,13 +98,13 @@ class GridEnv:
         if kind == "phase":                      # t mod P < L
             return self.t % q[1] < q[2]
         if kind == "count":                      # X нажат не меньше k раз после прохода
-            return self.presses[q[1]] >= q[2]
+            return (self.presses if door == RIDDLE else self.presses2)[q[1]] >= q[2]
         if kind == "gap":                        # Y не позже N шагов после X
             return 0 < last.get(q[2], never) - last.get(q[1], never) <= q[3]
         if kind == "odd":                        # переключатель: X нажат нечётное число раз
-            return self.presses[q[1]] % 2 == 1
+            return (self.presses if door == RIDDLE else self.presses2)[q[1]] % 2 == 1
         if kind == "not":
-            return not self._holds(q[1])
+            return not self._holds(q[1], door)
         raise ValueError(q)
 
     def gate_open(self):
@@ -139,7 +142,8 @@ class GridEnv:
                 c == SAFE and not (KEY2 in self.inv and self.t - self.last_button <= self.button_open)) or (
                 c == LOCK and self.last_button <= self.last_lock) or (
                 c == CODE and not self._code_open()) or (
-                c == RIDDLE and not all(self._holds(q) for q in self.riddle)):
+                c == RIDDLE and not all(self._holds(q) for q in self.riddle)) or (
+                c == RIDDLE2 and not all(self._holds(q, RIDDLE2) for q in self.riddle2)):
             pass
         else:
             self.pos = t
@@ -159,8 +163,11 @@ class GridEnv:
                 self.last_type[c] = self.t
                 if c == RIDDLE:
                     self.presses.clear()
+                elif c == RIDDLE2:
+                    self.presses2.clear()
                 else:
                     self.presses[c] += 1
+                    self.presses2[c] += 1
             if c == SAFE:
                 self.inv.discard(KEY2)
             if c == FOOD:
@@ -184,6 +191,8 @@ class GridEnv:
                 self.grid[i][j] == KEY for i, j in self.free_cells_any(self.key_zone)):
             self.place(KEY, 1, self.key_zone)   # без ключа агент не заперт: на его стороне лежит ключ
         self.t += 1
+        if self.t == self.change_at:            # мир изменился: старое знание больше не верно
+            self.riddle = self.next_rule
         if self.shuffle_every and self.t % self.shuffle_every == 0:
             self.shuffle_due = True
         if self.shuffle_due and self.hub(*self.pos):

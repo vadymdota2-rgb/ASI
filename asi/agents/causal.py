@@ -122,7 +122,7 @@ class CausalAgent:
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
-                 subgoals=False, trials=False, split=False, constitution=True):
+                 subgoals=False, trials=False, split=False, beyond=False, landmarks=2, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -204,6 +204,9 @@ class CausalAgent:
         self.trials = trials
         # split (шаг 4.43): план по модели исчерпан — опыт, где версии правила расходятся
         self.split = split
+        # beyond (шаг 4.44): из дверей — та, за которой еда или неизведанное, а не ближняя
+        self.beyond = beyond
+        self.landmarks = landmarks             # сколько клеток типа на карте — ещё ориентир
         self.since = Since(fromstart)           # тип -> сколько раз каждый тип после моего прохода
         self.count = Counter()                  # сколько клеток каждого типа на карте
         self.last_food = 0                      # когда последний раз была награда (для отчаяния)
@@ -290,10 +293,14 @@ class CausalAgent:
                         break
             if got is None and self.split and True in self.outcomes[t]:
                 # план по модели исчерпан, а дверь когда-то пускала: опыт там, где версии
-                # правила расходятся (шаг 4.43) — иначе модель стоит: учится она только на попытках
+                # правила расходятся (шаг 4.43) — иначе модель стоит: учится она только на попытках.
                 got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks | marks), self.rng, bits=True)
-            if got is not None and (best is None or got["len"] < best["len"]):
-                best, best_t = got, t
+            if got is not None:
+                # что за дверью (шаг 4.44): еда, неизведанное или пусто — дверь за дверью иначе
+                # водит туда-обратно через ближнюю, назад, откуда пришёл
+                got["value"] = SG.prospect(self.map, self.seen, self.now, got["door"], near) if self.beyond else ()
+                if best is None or (got["value"], -got["len"]) > (best["value"], -best["len"]):
+                    best, best_t = got, t
         if best is None:
             return None
         pb = self.pass_[best_t]
@@ -704,7 +711,10 @@ class CausalAgent:
             self.drops[0 if nobs["view"].get(tgt) in inv - ninv else 1] += 1
         ctx = self._context(t)
         if self.compose:
-            ctx["rare"] = frozenset(x for x, k in self.count.items() if 0 < k <= 2)
+            # ориентир — тип, клеток которого на карте мало (кнопка), а не пол или еда;
+            # landmarks (шаг 4.44): у каждой загадки свои кнопки — их бывает и 4
+            ctx["rare"] = frozenset(x for x, k in self.count.items() if 0 < k <= self.landmarks
+                                    and (self.landmarks <= 2 or x != FOOD))
         self.n[t] += 1
         self.outcomes[t].add(moved)
         self.fresh[t] += 1

@@ -53,6 +53,25 @@ def bfs(mp, src, goal=None):
     return dist
 
 
+def prospect(mp, seen, now, door, near):
+    """Что за дверью door по знакомой карте (шаг 4.44), для выбора двери: (есть ли там
+    знакомая еда, есть ли неизведанное — клетка рядом с тем, чего агент не видел, сколько
+    шагов агент не видел ту сторону). Еда вырастает там, где агента нет, — чем дольше не
+    видел сторону, тем вернее она там. near — куда агент дойдёт и без двери: «за дверью» —
+    соседние с ней клетки вне near; seen — клетка -> когда видел."""
+    far = [n for n in _near(door) if n not in near and (n not in mp or mp[n] in WALK)]
+    region = set()
+    for f in far:
+        if f not in mp:
+            return (0, 1, now)
+        region |= bfs(mp, f).keys()
+    if not region:
+        return (0, 0, 0)
+    food = any(mp.get(c) == FOOD for c in region)
+    unknown = any(n not in mp for c in region for n in _near(c))
+    return (int(food), int(unknown), now - max(seen.get(c, 0) for c in region))
+
+
 def first_step(mp, pos, goal):
     """Первый шаг кратчайшего пути от pos к goal (номер действия) или None."""
     if pos == goal:

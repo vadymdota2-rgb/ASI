@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from .agents.causal import CausalAgent
-from .agents.envs import (BUTTON, BUTTON2, BUTTON3, KEY, KEY2, RIDDLE, TYPE_NAMES, GridEnv,
+from .agents.envs import (BUTTON, BUTTON2, BUTTON3, KEY, KEY2, RIDDLE, RIDDLE2, TYPE_NAMES, GridEnv,
                           _buttons, _split)
 from .agents.grid import DIRS, STAY
 from .arena import live
@@ -166,28 +166,45 @@ def _marks(q):
 GRASP_ACC, GRASP_PASSES = 0.9, 5     # «правило понято»: точность прогноза и сколько раз прошёл
 
 
+class Seen(list):
+    """[попыток, верных, проходов] по всем загадкам мира; doors — то же по каждой."""
+
+    def __init__(self, doors):
+        super().__init__([0, 0, 0])
+        self.doors = {d: [0, 0, 0] for d in doors}
+
+
 def grasp_watch(agent, env, steps):
     """Наблюдатель «правило понято» для live(): во второй половине жизни сверяет прогноз
-    агента у двери с исходом. Возвращает (watch, seen), seen = [попыток, верных, проходов].
-    Прогноз — до учёбы на этой попытке, как сам агент видел её; агент не меняется."""
-    seen = [0, 0, 0]
+    агента у двери с исходом. Возвращает (watch, seen), seen = [попыток, верных, проходов]
+    (Seen; при двух загадках — шаг 4.44 — ещё и по каждой). Прогноз — до учёбы на этой
+    попытке, как сам агент видел её; агент не меняется."""
+    doors = (RIDDLE, RIDDLE2) if getattr(env, "riddle2", None) is not None else (RIDDLE,)
+    seen = Seen(doors)
 
     def watch(t, obs, a, nobs):
-        if t < steps // 2 or a == STAY or RIDDLE not in agent.pass_:
+        if t < steps // 2 or a == STAY:
             return
         d = DIRS[a]
-        if env.cell((obs["pos"][0] + d[0], obs["pos"][1] + d[1])) != RIDDLE:
+        door = env.cell((obs["pos"][0] + d[0], obs["pos"][1] + d[1]))
+        if door not in seen.doors or door not in agent.pass_:
             return
         moved = nobs["pos"] != obs["pos"]
-        p = agent.pass_[RIDDLE].predict(obs["inventory"], ctx=agent._context(RIDDLE))[0]
-        seen[0] += 1
-        seen[1] += (p >= 0.5) == moved
-        seen[2] += moved
+        p = agent.pass_[door].predict(obs["inventory"], ctx=agent._context(door))[0]
+        for s in (seen, seen.doors[door]):
+            s[0] += 1
+            s[1] += (p >= 0.5) == moved
+            s[2] += moved
 
     return watch, seen
 
 
 def grasped(seen):
+    """Правило понято: прогноз верен в GRASP_ACC попыток и GRASP_PASSES проходов — у каждой
+    загадки мира."""
+    doors = getattr(seen, "doors", None)
+    if doors and len(doors) > 1:
+        return all(grasped(v) for v in doors.values())
     tries, right, passes = seen
     return bool(tries) and right / tries >= GRASP_ACC and passes >= GRASP_PASSES
 

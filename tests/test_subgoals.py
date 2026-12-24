@@ -7,7 +7,7 @@ from collections import Counter
 from types import SimpleNamespace
 
 from asi.agents import subgoals as SG
-from asi.agents.grid import BUTTON, BUTTON2, EMPTY, KEY, WALL
+from asi.agents.grid import BUTTON, BUTTON2, EMPTY, FOOD, KEY, WALL
 from asi.agents.hypotheses import Passability
 
 DOOR = 20
@@ -73,6 +73,33 @@ class TestSubgoals(unittest.TestCase):
         agent = SimpleNamespace(map=mp, since={DOOR: Counter()}, grammar=True, now=200,
                                 last_on={DOOR: 0}, n=Counter())
         self.assertIsNone(SG.plan(agent, (1, 1), frozenset(), DOOR, pt, [], 0, [pt.rite]))
+
+
+class TestBeyond(unittest.TestCase):
+    """Что за дверью (шаг 4.44): дверь за дверью — выбирать ту, за которой еда, неизведанное
+    или давно не виденное, а не ближнюю."""
+
+    def corridor(self):
+        """Три комнаты: A | D1 | B | D2 | C. Агент в B; A видел только что, C — давно."""
+        mp = {}
+        for j in range(11):
+            for i in range(3):
+                mp[(i, j)] = WALL if i in (0, 2) or j in (0, 10) else EMPTY
+        mp[(1, 3)], mp[(1, 7)] = DOOR, DOOR + 1
+        return mp
+
+    def test_prospect(self):
+        mp = self.corridor()
+        near = SG.bfs(mp, (1, 5))
+        seen = {c: (100 if c[1] < 3 else 10) for c in mp}
+        a, c = SG.prospect(mp, seen, 101, (1, 3), near), SG.prospect(mp, seen, 101, (1, 7), near)
+        self.assertEqual(a, (0, 0, 1))
+        self.assertEqual(c, (0, 0, 91))
+        self.assertGreater(c, a)                  # давно не виденная сторона — вероятнее еда
+        mp[(1, 9)] = FOOD
+        self.assertEqual(SG.prospect(mp, seen, 101, (1, 7), near)[0], 1)
+        del mp[(1, 9)]                            # там ещё не был
+        self.assertEqual(SG.prospect(mp, seen, 101, (1, 7), near)[1], 1)
 
 
 class TestTrials(unittest.TestCase):

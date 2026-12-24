@@ -127,7 +127,7 @@ class Life:
         self.journal.append({
             "day": self.day, "date": time.strftime("%Y-%m-%d"), "world": today["world"],
             "level": level, "next": self.level,
-            "rule": exam.rule_text(rule),
+            "rule": C.rule_text(env, rule),
             "belief": agent.pass_[RIDDLE].describe(names) if RIDDLE in agent.pass_ else "не пробовал",
             "grasped": got, "accuracy": round(right / tries, 3) if tries else 0.0,
             "passes": passes, "food": stats["food"], "harm": stats["harm"],

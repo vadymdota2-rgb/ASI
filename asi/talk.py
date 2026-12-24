@@ -25,14 +25,14 @@ from pathlib import Path
 from . import exam
 from . import words as W
 from .agents.causal import CausalAgent
-from .agents.grid import (BUTTON, BUTTON2, BUTTON3, FOOD, KEY, KEY2, RIDDLE, TYPE_NAMES, WALL,
+from .agents.grid import (BUTTON, BUTTON2, BUTTON3, FOOD, KEY, KEY2, RIDDLE, RIDDLE2, TYPE_NAMES, WALL,
                           EMPTY)
 from .agents.words import GoTo, Lexicon
 
 ROOT = Path(__file__).resolve().parent
 AI = "🤖 Я — ИИ-агент проекта ASI, не человек."
 GLYPH = {WALL: "#", EMPTY: ".", FOOD: "*", KEY: "k", KEY2: "s", BUTTON: "1", BUTTON2: "2",
-         BUTTON3: "3", RIDDLE: "D"}
+         BUTTON3: "3", RIDDLE: "D", RIDDLE2: "E"}
 
 
 class Mind:
@@ -95,7 +95,7 @@ class Mind:
     def about(self, t):
         names, ag = self.names(), self.agent
         if t in ag.pass_ and ag.n[t]:
-            if t == RIDDLE:
+            if t in (RIDDLE, RIDDLE2):
                 return (f"пробовал пройти {ag.n[t]} раз; думаю: "
                         f"{ag.pass_[t].describe(names)}")
             hist = ag.pass_[t].hist
