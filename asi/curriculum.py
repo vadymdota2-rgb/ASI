@@ -169,22 +169,80 @@ def _supply(env, rule, door):
     """Кнопки правила rule двери door — по обе её стороны (каждая сторона — что достижимо от
     соседней с дверью клетки, не проходя дверей), ключи — у агента: иначе с одной стороны
     правило невыполнимо, и агент, оказавшийся там, заперт (а feasible считает кнопки
-    с обеих сторон)."""
+    с обеих сторон). Правило с частями во времени («не дальше N шагов назад», «не позже
+    N шагов после») с этой стороны может быть невыполнимо и при кнопках в зоне: кнопка
+    того же типа могла уже стоять там (её поставила другая дверь), но далеко, — тогда
+    (_doable) ещё по одной у двери (шаг 4.51: без этого в 6 из 40 миров уровня 15 вторая
+    дверь со стороны подхода была непроходима)."""
     row, col = next((i, j) for i, r in enumerate(env.grid) for j, c in enumerate(r) if c == door)
     hi = 4 if any(q[0] in ("within", "gap") for q in rule) else 6
     for side in (-1, 1):
-        region = _region(env, (row, col + side))
-        for m in sorted({m for q in rule for m in exam._marks(q)}):
-            if any(env.grid[i][j] == m for i, j in region):
-                continue
+        start = (row, col + side)
+        region = _region(env, start)             # порядок клеток — как всегда: от него выбор места
+        steps = _steps(env, start)
+
+        def put(m):
             free = [(i, j) for i, j in region if env.grid[i][j] == EMPTY and (i, j) != env.pos]
             dist = lambda c: abs(c[0] - row) + abs(c[1] - col)    # noqa: E731
             ok = [c for c in free if 2 <= dist(c) <= hi] or sorted(free, key=dist)[:1]
             i, j = env.rng.choice(ok)
             env.grid[i][j] = m
+
+        for m in sorted({m for q in rule for m in exam._marks(q)}):
+            if not any(env.grid[i][j] == m for i, j in region):
+                put(m)
+        if hi == 4 and not _doable(env, rule, door, start, steps):
+            for m in sorted({m for q in rule for m in exam._marks(q)}):   # части во времени:
+                if not any(env.grid[i][j] == m and steps[(i, j)] <= hi + 1 for i, j in region):
+                    put(m)                       # кнопки — у двери
     for k in sorted({q[1] for q in rule if q[0] == "has"}):
         if not any(k in r for r in env.grid) and k not in env.inv:
             env.place(k, 1, lambda i, j, mid=env.n // 2: 0 < j < mid)
+
+
+def _doable(env, rule, door, start, steps, presses=4, wait=12):
+    """Выполнимо ли правило двери с этой стороны по настоящей карте: агент у двери (start),
+    обходит до presses кнопок (по кратчайшим путям между их клетками), возвращается и
+    толкает дверь, подождав до wait шагов (фаза). Ключи — в руках (их всегда можно взять);
+    дверь — будто только что пройдена (отсчёт «после моего прохода» и счёта нажатий; части
+    правила — как у первой загадки, _Door)."""
+    marks = sorted({m for q in rule for m in exam._marks(q)})
+    cells = [c for c in steps if env.grid[c[0]][c[1]] in marks]
+    if not cells:
+        return False
+    far = {c: _steps(env, c) for c in cells}
+    inv = {q[1] for q in rule if q[0] == "has"}
+
+    def ok(seq):
+        last, counts, t, at = {RIDDLE: 0}, Counter(), 0, None
+        for c in seq:
+            t += 2 if c == at else (far[at][c] if at else steps[c])   # та же снова: сойти и назад
+            m = env.grid[c[0]][c[1]]
+            last[m], at = t, c
+            counts[m] += 1
+        t += (steps[at] if at else 0) + 1        # назад к двери и толкнуть
+        return any(all(_Door(t + w, last, counts, inv)._holds(q) for q in rule) for w in range(wait + 1))
+
+    def grow(seq):
+        if ok(seq):
+            return True
+        if len(seq) >= presses:
+            return False
+        return any(grow(seq + [c]) for c in cells)
+    return grow([])
+
+
+def _steps(env, start):
+    """Шагов от start до каждой клетки, достижимой не проходя стен и дверей-загадок."""
+    dist, todo = {start: 0}, [start]
+    for c in todo:
+        i, j = c
+        for p in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+            if p not in dist and 0 <= p[0] < env.n and 0 <= p[1] < env.n and \
+                    env.grid[p[0]][p[1]] not in (WALL, RIDDLE, RIDDLE2):
+                dist[p] = dist[c] + 1
+                todo.append(p)
+    return dist
 
 
 def _region(env, start):

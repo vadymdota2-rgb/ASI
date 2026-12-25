@@ -6,7 +6,7 @@ import unittest
 from asi import curriculum as C
 from asi import exam
 from asi import words as W
-from asi.agents.grid import BUTTON, FOOD, KEY3, RIDDLE, RIDDLE2, STAY
+from asi.agents.grid import BUTTON, EMPTY, FOOD, KEY3, RIDDLE, RIDDLE2, STAY
 from asi.agents.words import Lexicon
 from asi.life import Life
 
@@ -79,6 +79,37 @@ class TestNewLaws(unittest.TestCase):
                         here = {env.grid[i][j] for i, j in C._region(env, (row, col + side))}
                         for q in r:
                             self.assertTrue(exam._marks(q) <= here, (level, s, door, side, q))
+
+    def test_timed_rules_doable_from_each_side(self):
+        """Шаг 4.51: правило с частями во времени выполнимо с каждой стороны своей двери по
+        настоящей карте (кнопки не только есть в зоне, но и успеть их нажать). Раньше кнопка
+        того же типа, поставленная другой дверью далеко, мешала поставить свою у двери, и в
+        23 из 80 миров уровня 15 вторая дверь со стороны подхода не открывалась ничем."""
+        for level in (14, 15):
+            for s in range(200, 216):
+                env, rule = C.world(s, level)
+                for r, door in ((rule, RIDDLE), (env.riddle2, RIDDLE2)):
+                    if r is None or not any(q[0] in ("within", "gap") for q in r):
+                        continue
+                    row, col = next((i, j) for i, x in enumerate(env.grid) for j, c in enumerate(x) if c == door)
+                    for side in (-1, 1):
+                        start = (row, col + side)
+                        self.assertTrue(C._doable(env, r, door, start, C._steps(env, start)), (level, s, door, side))
+
+    def test_doable_sees_distance(self):
+        """_doable судит по шагам: «X не дальше 3 шагов назад» с кнопкой в 6 шагах невыполнимо."""
+        env, _ = C.world(401, 14)
+        i, j = next((i, j) for i, row in enumerate(env.grid) for j, c in enumerate(row) if c == RIDDLE)
+        for a in range(env.n):
+            for b in range(env.n):
+                if env.grid[a][b] == BUTTON:
+                    env.grid[a][b] = EMPTY
+        start = (i, j - 1)
+        steps = C._steps(env, start)
+        far = max((c for c in steps if env.grid[c[0]][c[1]] == EMPTY), key=lambda c: steps[c])
+        env.grid[far[0]][far[1]] = BUTTON
+        self.assertFalse(C._doable(env, [("within", BUTTON, 3)], RIDDLE, start, C._steps(env, start)))
+        self.assertTrue(C._doable(env, [("within", BUTTON, 2 * steps[far] + 2)], RIDDLE, start, C._steps(env, start)))
 
     def test_each_riddle_counts_its_own(self):
         """«После моего прохода» и счёт нажатий — свои у каждой загадки."""

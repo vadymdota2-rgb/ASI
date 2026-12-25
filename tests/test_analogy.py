@@ -49,5 +49,30 @@ class TestAnalogy(unittest.TestCase):
         self.assertFalse(ag.pass_[RIDDLE2].timed)
 
 
+class TestPerDoor(unittest.TestCase):
+    """Шаг 4.51: ориентир — до landmarks клеток на загадку. Когда загадок две (вторая — по
+    аналогии), кнопка в 3–4 местах — всё ещё ориентир."""
+
+    def test_rare_doubles_with_second_riddle(self):
+        ag = agent(True)
+        ag.perdoor = True
+        many = {BUTTON: 3, BUTTON2: 4, 99: 5}
+        ag.count.update(many)                         # Counter: прибавляет к 1 — 4, 5, 5
+        self.assertNotIn(BUTTON, ag._rare())          # одна загадка — порог 2
+        fail_at_second(ag)                            # (учёба пересчитывает клетки по карте)
+        self.assertIn(RIDDLE2, ag.analog)
+        for x, k in many.items():
+            ag.count[x] = k
+        self.assertTrue({BUTTON, BUTTON2} <= ag._rare())
+        self.assertNotIn(99, ag._rare())
+
+    def test_off(self):
+        ag = agent(True)
+        ag.perdoor = False                            # в improved.json она включена
+        fail_at_second(ag)
+        ag.count[BUTTON], ag.count[BUTTON2] = 3, 4
+        self.assertFalse({BUTTON, BUTTON2} & ag._rare())
+
+
 if __name__ == "__main__":
     unittest.main()

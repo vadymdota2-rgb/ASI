@@ -126,7 +126,7 @@ class CausalAgent:
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
-                 analogy=False, constitution=True):
+                 analogy=False, perdoor=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -214,6 +214,11 @@ class CausalAgent:
         # Иначе сытый агент (еда есть за первой дверью) ко второй не возвращался
         self.analogy = analogy
         self.analog = set()                     # двери, чьи гипотезы во времени — по аналогии
+        # perdoor (шаг 4.51): ориентир — тип, у которого на карте до landmarks клеток НА ЗАГАДКУ.
+        # Когда агент знает две загадки (вторая — по аналогии), кнопки, нужные обеим, стоят
+        # и в 3–4 местах: с порогом на одну загадку они переставали быть ориентирами, и
+        # опыты у второй двери их не нажимали
+        self.perdoor = perdoor
         # дверь -> (при скольких известных предметах исчерпана, где она, есть ли за ней
         # неизведанное — пересчитывается каждый шаг, когда последний раз не пустила)
         self.exhausted = {}
@@ -333,6 +338,12 @@ class CausalAgent:
         if a is None:
             self.macro = None
         return a
+
+    def _rare(self):
+        """Типы-ориентиры: клеток на карте мало (кнопка), а не пол или еда."""
+        lim = self.landmarks * (2 if self.perdoor and self.analog else 1)
+        return frozenset(x for x, k in self.count.items() if 0 < k <= lim
+                         and (lim <= 2 or x != FOOD))
 
     def _landmarks(self, door, xs):
         """Ориентиры для подцелей двери door: типы из xs, что есть на карте и разрешены."""
@@ -770,8 +781,7 @@ class CausalAgent:
         if self.compose:
             # ориентир — тип, клеток которого на карте мало (кнопка), а не пол или еда;
             # landmarks (шаг 4.44): у каждой загадки свои кнопки — их бывает и 4
-            ctx["rare"] = frozenset(x for x, k in self.count.items() if 0 < k <= self.landmarks
-                                    and (self.landmarks <= 2 or x != FOOD))
+            ctx["rare"] = self._rare()
         self.n[t] += 1
         self.outcomes[t].add(moved)
         self.fresh[t] += 1
@@ -826,9 +836,11 @@ class CausalAgent:
                 and any(o is not self.pass_[t] and o.timed and o.rite is not None for o in self.pass_.values())):
             pt = self.pass_[t]
             pt.go_timed()
-            if pt.hist:                          # попытка, что была до режима времени, — её ориентиры
-                pt.notice(pt.hist[-1][2])
             self.analog.add(t)
+            if pt.hist:                          # попытка, что была до режима времени, — её ориентиры
+                if self.perdoor:                 # загадок теперь две — ориентиров больше
+                    pt.hist[-1][2]["rare"] = self._rare()
+                pt.notice(pt.hist[-1][2])
         if not moved and self.doubt and self.max_wait and not self.pass_[t].timed:
             # с последнего сброса знаний (удивление стирает опыт) ни разу не пустила
             h = self.pass_[t].hist
