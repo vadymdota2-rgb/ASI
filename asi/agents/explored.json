@@ -1,6 +1,6 @@
 {
  "D": 1,
- "carry": 1,
+ "carry": 2,
  "commit": 1,
  "compose": 1,
  "doubt": 1,
@@ -10,5 +10,6 @@
  "landmarks": 1,
  "mix": 2,
  "optimism": 2,
+ "tolerant": 2,
  "trail": 1
 }
