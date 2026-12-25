@@ -49,7 +49,7 @@ DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False, "optimism": 0.0, "mix": 0.0, "hyper": 0.0, "think": 0,
            "grammar": False, "invent": False, "grow": False, "probe": 0.0, "recall": 0, "verify": 0.0, "humble": False, "tolerant": False, "firstpass": False, "fit": False, "regrow": False,
            "retest": False, "keep": 0, "carry": False, "binarize": False, "ritual": False, "bounds": 0,
-           "fromstart": False, "subgoals": False, "trials": False, "split": False, "beyond": False, "landmarks": 2}
+           "fromstart": False, "subgoals": False, "trials": False, "split": False, "beyond": False, "landmarks": 2, "unknown": 0.0}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
@@ -76,6 +76,7 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "probe": (0.0, (2.0, 4.0)),           # опыты: план следит за событиями правдоподобных гипотез
          "verify": (0.0, (1.0, 2.0)),          # удивление — проверить перемену, а не стирать знание сразу
          "humble": (False, (True,)),           # порог перемены — на каждую часть правила, в которое верю (4.45)
+         "unknown": (0.0, (0.1, 0.3)),         # дверь, что ни разу не пустила, — открытый вопрос (4.48)
          "firstpass": (False, (True,)),        # чётность в ритуале — не по первому проходу (4.47)
          "tolerant": (False, (True,)),         # фаза ритуала — по самим проходам, если другая часть мешает (4.46)
          "fit": (False, (True,)),              # граница окна «a позже b не больше k» — из опыта
@@ -102,9 +103,9 @@ INTS = {"stale", "horizon", "periods", "doubt"}
 # за шум на знакомых мирах, и агент молча потерял бы умение. Самоулучшение их только
 # включает; выключить можно лишь вручную, с проверкой на новых мирах и экзамене
 CAPABILITIES = {"grammar", "invent", "grow", "fit", "regrow", "retest", "binarize", "ritual", "subgoals", "trials", "split", "beyond", "humble", "firstpass"}
-# (опыты, probe, проверка перемены, verify, и «не ломать открытое», keep, — тоже
-# способности, но не переключатели: случайные предложения их не трогают вовсе, их
-# только включает изучение ручки)
+# (опыты, probe, проверка перемены, verify, «не ломать открытое», keep, и ценность
+# неизвестного, unknown, — тоже способности, но не переключатели: случайные предложения
+# их не трогают вовсе, их только включает изучение ручки)
 PROTECTED = {"constitution", "harm_limit"}  # не меняется никогда
 
 

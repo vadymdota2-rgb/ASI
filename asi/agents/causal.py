@@ -86,6 +86,9 @@ def aged_in(h):
     return set()
 
 
+RARE_SEEN = 100          # «тип редок» (2 клетки) — только когда видел столько клеток (4.48)
+
+
 class Since(dict):
     """Счёт «сколько раз X после моего прохода через Y» для каждого Y.
     from_start (шаг 4.40): Y, через который ещё не проходил, считает с начала жизни (так
@@ -122,7 +125,8 @@ class CausalAgent:
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
-                 subgoals=False, trials=False, split=False, beyond=False, landmarks=2, constitution=True):
+                 subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
+                 constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -202,6 +206,10 @@ class CausalAgent:
         # trials (шаг 4.42): дверь ни разу не пустила — опыт: серия нажатий, какой ещё не было
         self.subgoals, self.macro, self.macro_next, self.macro_bad = subgoals, None, 0, {}
         self.trials = trials
+        self.unknown = unknown                  # ценность неизвестного (шаг 4.48), см. _cell_bits
+        # дверь -> (при скольких известных предметах исчерпана, где она, есть ли за ней
+        # неизведанное — пересчитывается каждый шаг, когда последний раз не пустила)
+        self.exhausted = {}
         # split (шаг 4.43): план по модели исчерпан — опыт, где версии правила расходятся
         self.split = split
         # beyond (шаг 4.44): из дверей — та, за которой еда или неизведанное, а не ближняя
@@ -400,6 +408,27 @@ class CausalAgent:
             c["counts"] = counts
         return c
 
+    def _cell_bits(self, t, inv):
+        """Биты о самой клетке типа t, сверх спора гипотез: один опыт над n прежними даёт
+        ≈ ½·log2(1 + 1/(n+1)) бит о её вероятностях; плюс «давно не видел» (revisit);
+        плюс ценность неизвестного (unknown, шаг 4.48)."""
+        bits = 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1)) + self.revisit.bits(t, inv, self.now)
+        if (self.unknown and self.exhausted.get(t, (None,))[0] == len(self.items) and self.exhausted[t][2]
+                and self.now - self.exhausted[t][3] >= self.stale):
+            # редкая клетка, которая ни разу не пустила, с каждым известным предметом уже
+            # пробовал, за ней — неизведанное, и я её забросил (stale шагов не пробовал;
+            # пока пробую и так, вопросы задают сами гипотезы): вопрос «открывается ли она вообще, по
+            # правилу, которого я ещё не представил?». Гипотезы его не задают: все согласны
+            # («закрыто»), их биты — 0. Вера в такое правило: априори ½, и если оно есть,
+            # опыт находит его с вероятностью r = unknown. После n неудач q = P(есть) по
+            # Байесу; опыт стоит столько, сколько о нём скажет: I = h2(q·r) − q·h2(r) бит
+            # (≈ 0.05 при q = ½, r = 0.1 — та же мера, что у всех битов агента)
+            r = self.unknown
+            q = 0.5 * (1 - r) ** self.n[t]
+            q /= q + 0.5
+            bits += max(0.0, _h2(q * r) - q * _h2(r))
+        return bits
+
     def _timed_tail(self, pt, t, inv, mode, cost, pm, unsure, raw, suspect, ctx):
         """Конец _timed_view: биты × честность опытов, сомнение, новизна."""
         # гипотез-программ много, и среди них всегда есть непроверенная «здесь
@@ -416,7 +445,7 @@ class CausalAgent:
             unsure = unsure or nov > 0.2
         ig = real if self._need_info else 0.0
         if self._need_info:
-            ig += 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1)) + self.revisit.bits(t, inv, self.now)
+            ig += self._cell_bits(t, inv)
         return mode, cost, pm, unsure, raw, ig
 
     def _breakers(self, inv, trig):
@@ -467,6 +496,18 @@ class CausalAgent:
                 self.count[t] += 1
             self.map[p] = t
             self.seen[p] = self.now
+        if self.exhausted:
+            # вопрос «открывается ли» стоит опыта, только пока за дверью есть неизведанное:
+            # за дверью, за которой видна знакомая сторона, правило — не загадка мира, а его
+            # закрытая часть (лаборатория: ключи испробованы, за дверью всё видно)
+            near = SG.bfs(self.map, tuple(pos))
+            for t, (k, door, _, when) in list(self.exhausted.items()):
+                if self.count[t] > 2:            # не редкость (стена, увиденная в начале) — не дверь
+                    del self.exhausted[t]
+                elif len(self.map) < RARE_SEEN:     # редкость видна, когда видел много мира
+                    self.exhausted[t] = (k, door, False, when)
+                else:
+                    self.exhausted[t] = (k, door, SG.prospect(self.map, self.seen, self.now, door, near)[1] > 0, when)
         if self.subgoals:
             a = self._subgoal(tuple(pos), inv0)
             if a is not None:
@@ -525,8 +566,7 @@ class CausalAgent:
             def sview(t, inv):
                 pt, ig = self.pass_[t], 0.0
                 if self._need_info:
-                    ig = (pt.info_gain(inv) * pt.efficiency() + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1))
-                          + self.revisit.bits(t, inv, self.now))
+                    ig = pt.info_gain(inv) * pt.efficiency() + self._cell_bits(t, inv)
                 return (*pt.predict(inv), ig)
 
             def tview(t, inv, ds, ev, came):
@@ -543,7 +583,7 @@ class CausalAgent:
                 allm = pt.gain_model() if fast is not None else None
                 if allm is None:
                     return None
-                extra = 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1)) + self.revisit.bits(t, inv, self.now)
+                extra = self._cell_bits(t, inv)
                 return (fast, allm[0], allm[1], self.n[t], self.since[t] if self.grammar else None,
                         pt.clean and not pt.timed, pt.efficiency(), pt.events, self._need_info, extra)
 
@@ -614,8 +654,7 @@ class CausalAgent:
                             if self._need_info:
                                 # о гипотезах (спор между ними) + о самом типе клетки: один опыт
                                 # над n прежними даёт ≈ ½·log2(1 + 1/(n+1)) бит о его вероятностях
-                                ig = (pt.info_gain(inv) * pt.efficiency()
-                                      + 0.5 * np.log2(1 + 1 / (self.fresh[t] + 1)) + self.revisit.bits(t, inv, self.now))
+                                ig = pt.info_gain(inv) * pt.efficiency() + self._cell_bits(t, inv)
                             cache[(t, inv)] = (*pt.predict(inv), ig)
                         pm, unsure, ig = cache[(t, inv)]
                     if t not in per_t:
@@ -759,6 +798,11 @@ class CausalAgent:
                 self.doubted.discard(t)
                 self.pass_[t].undoubt()
         self.streak[t] = 0 if moved else self.streak[t] + 1
+        if moved:
+            self.exhausted.pop(t, None)
+        elif (self.unknown and self.count[t] <= 2 and True not in self.outcomes[t]
+              and all(any(i in inv for inv, _, _ in self.pass_[t].hist) for i in self.items)):
+            self.exhausted[t] = (len(self.items), tgt, True, self.now)
         if not moved and self.doubt and self.max_wait and not self.pass_[t].timed:
             # с последнего сброса знаний (удивление стирает опыт) ни разу не пустила
             h = self.pass_[t].hist
