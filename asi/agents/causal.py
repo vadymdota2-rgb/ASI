@@ -500,13 +500,17 @@ class CausalAgent:
             # вопрос «открывается ли» стоит опыта, только пока за дверью есть неизведанное:
             # за дверью, за которой видна знакомая сторона, правило — не загадка мира, а его
             # закрытая часть (лаборатория: ключи испробованы, за дверью всё видно)
-            near = SG.bfs(self.map, tuple(pos))
+            near = None
             for t, (k, door, _, when) in list(self.exhausted.items()):
                 if self.count[t] > 2:            # не редкость (стена, увиденная в начале) — не дверь
                     del self.exhausted[t]
                 elif len(self.map) < RARE_SEEN:     # редкость видна, когда видел много мира
                     self.exhausted[t] = (k, door, False, when)
-                else:
+                elif k == len(self.items) and self.now - when >= self.stale:
+                    # карту обходить, только когда ответ нужен (_cell_bits его читает
+                    # лишь при этих же условиях): иначе обход на каждом шаге
+                    if near is None:
+                        near = SG.bfs(self.map, tuple(pos))
                     self.exhausted[t] = (k, door, SG.prospect(self.map, self.seen, self.now, door, near)[1] > 0, when)
         if self.subgoals:
             a = self._subgoal(tuple(pos), inv0)

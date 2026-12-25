@@ -139,6 +139,7 @@ class Passability:
         # есть отказы в фазах проходов — их бывает причиной другая недостающая часть
         # (чётность нажатий), и две такие части прятали друг друга
         self.tolerant = tolerant
+        self._contra = None                       # (история, длина, первая, последняя, счёт, конфликтов)
         # первый проход (шаг 4.47): до него счёт нажатий у агента — нижняя граница (считал
         # не с рождения, а с тех пор, как увидел дверь), и чётность по нему не судится.
         # Иначе одна неточная запись навсегда убирала из ритуала «нечётное число раз»
@@ -627,11 +628,36 @@ class Passability:
         self._short = None
 
     def _contradiction(self):
-        seen = {}
-        for inv, moved, _ in self.hist:
-            if seen.setdefault(inv, moved) != moved:
-                return True
-        return False
+        """Есть ли в опыте одно и то же «в руках» с разными исходами. Считается с
+        приращением: история только растёт с конца и теряет начало (learn), поэтому от
+        прошлого вызова отличается одной новой записью и, может быть, одной ушедшей; иначе
+        (сброс, новый список) — заново. Счёт: (в руках, исход) -> сколько раз."""
+        h, c = self.hist, self._contra
+        n = len(h)
+        if c is not None and c[0] is h and n and c[3] is not None:
+            if c[1] == n and h[-1] is c[3]:
+                return c[5] > 0                          # ничего не изменилось
+            grew = c[1] + 1 == n and h[0] is c[2]
+            slid = c[1] == n and n >= 2 and h[-2] is c[3] and h[0] is not c[2]
+            if (grew or slid) and n >= 2 and h[-2] is c[3]:
+                counts, conf = c[4], c[5]
+                if slid:
+                    inv, moved, _ = c[2]
+                    counts[(inv, moved)] -= 1
+                    if counts[(inv, moved)] == 0 and counts.get((inv, not moved), 0):
+                        conf -= 1
+                inv, moved, _ = h[-1]
+                counts[(inv, moved)] = counts.get((inv, moved), 0) + 1
+                if counts[(inv, moved)] == 1 and counts.get((inv, not moved), 0):
+                    conf += 1
+                self._contra = (h, n, h[0], h[-1], counts, conf)
+                return conf > 0
+        counts = {}
+        for inv, moved, _ in h:
+            counts[(inv, moved)] = counts.get((inv, moved), 0) + 1
+        conf = sum(1 for (inv, moved), k in counts.items() if moved and counts.get((inv, False), 0))
+        self._contra = (h, n, h[0] if h else None, h[-1] if h else None, counts, conf)
+        return conf > 0
 
     def _p(self, h, cond, now=None):
         m, n = self._get(h, cond, now)
