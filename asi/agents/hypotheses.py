@@ -53,7 +53,7 @@ class Passability:
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
-                 binarize=False, ritual=False, bounds=0, humble=False, tolerant=False):
+                 binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -139,6 +139,10 @@ class Passability:
         # есть отказы в фазах проходов — их бывает причиной другая недостающая часть
         # (чётность нажатий), и две такие части прятали друг друга
         self.tolerant = tolerant
+        # первый проход (шаг 4.47): до него счёт нажатий у агента — нижняя граница (считал
+        # не с рождения, а с тех пор, как увидел дверь), и чётность по нему не судится.
+        # Иначе одна неточная запись навсегда убирала из ритуала «нечётное число раз»
+        self.firstpass = firstpass
         # перемены (шаг 4.29): сколько раз новичок победил — перемена правил здесь
         # подтвердилась (не первое знакомство, а знание, которое перестало быть верным)
         self.changes = 0
@@ -329,8 +333,10 @@ class Passability:
                       (("count", x, COUNT), "ge"), (("prog", ("n", x), ("mod", 2)), "odd")]
             cands += [(("after", x, y), "eq") for y in marks if y != x]
         parts = []
+        exact = [(inv, ctx) for inv, ctx in pos if ctx["last"].get(ctx.get("me"), NEVER) > NEVER]
         for a, how in cands:
-            vs = [self._cond(a, inv, ctx) for inv, ctx in pos]
+            judges = exact if (self.firstpass and how == "odd" and exact) else pos
+            vs = [self._cond(a, inv, ctx) for inv, ctx in judges]
             if any(isinstance(v, str) for v in vs):
                 continue
             lo, hi = min(vs), max(vs)
