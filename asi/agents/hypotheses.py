@@ -772,6 +772,28 @@ class Passability:
         self._short = None
         if self.periods and not self.timed and self._contradiction():
             self.go_timed()
+        self.notice(ctx)
+        if self.ritual and self.timed and self.grammar and (
+                moved or self.learns % 25 == 0 or self._inside_bound(inv, ctx)):
+            self._rerite()                       # и раз в 25 попыток: ориентиры новые,
+        if self.timed and self.compose:          # проход мог быть до режима времени
+            self.learns += 1
+            if self.learns % 25 == 0:
+                if self.invent and self.grammar and self.learns % 50 == 0:
+                    self._invent()
+                if self.binarize and self.grammar:
+                    self._binarize()
+                self._recompose()
+                if self.grow and self.grammar and self.learns % 50 == 0:
+                    self._grow()
+            if self.recall and self.grammar and self.learns % 5 == 0:
+                self._recall()
+
+    def notice(self, ctx):
+        """События попытки ctx — в гипотезы (в режиме времени): «шаги после X», «X после
+        моего прохода», счёт, «Y после X»; ориентиры — в marks. Зовётся из learn и при
+        переходе к правилу во времени по аналогии (шаг 4.50): попытка, что была до него,
+        иначе не дала бы ни одного ориентира."""
         if self.timed and self.events:         # новые события — новые гипотезы «после X»
             for x in ctx["last"]:
                 if ("since", x, self.periods) not in self.hyps:
@@ -795,21 +817,6 @@ class Passability:
                         # «Y после X» — то же разбиение опыта, что «X после Y»: одна из двух
                         if x != y and ("after", x, y) not in self.hyps and ("after", y, x) not in self.hyps:
                             self.add_item(("after", x, y))
-        if self.ritual and self.timed and self.grammar and (
-                moved or self.learns % 25 == 0 or self._inside_bound(inv, ctx)):
-            self._rerite()                       # и раз в 25 попыток: ориентиры новые,
-        if self.timed and self.compose:          # проход мог быть до режима времени
-            self.learns += 1
-            if self.learns % 25 == 0:
-                if self.invent and self.grammar and self.learns % 50 == 0:
-                    self._invent()
-                if self.binarize and self.grammar:
-                    self._binarize()
-                self._recompose()
-                if self.grow and self.grammar and self.learns % 50 == 0:
-                    self._grow()
-            if self.recall and self.grammar and self.learns % 5 == 0:
-                self._recall()
 
     def go_timed(self):
         """Предметов мало, чтобы объяснить эту клетку: ищем правило во времени и событиях."""

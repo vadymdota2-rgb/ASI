@@ -126,7 +126,7 @@ class CausalAgent:
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
-                 constitution=True):
+                 analogy=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -207,6 +207,13 @@ class CausalAgent:
         self.subgoals, self.macro, self.macro_next, self.macro_bad = subgoals, None, 0, {}
         self.trials = trials
         self.unknown = unknown                  # ценность неизвестного (шаг 4.48), см. _cell_bits
+        # analogy (шаг 4.50): другая дверь этой жизни уже оказалась загадкой во времени и
+        # понята (есть ритуал) — новая редкая дверь, что не пустила, скорее такая же: её
+        # гипотезы во времени рождаются сразу, без трёх неудач подряд, и опыты с кнопками
+        # (4.42) идут и сытым — раз в SUBGOAL_EVERY шагов, пока она ни разу не пустила.
+        # Иначе сытый агент (еда есть за первой дверью) ко второй не возвращался
+        self.analogy = analogy
+        self.analog = set()                     # двери, чьи гипотезы во времени — по аналогии
         # дверь -> (при скольких известных предметах исчерпана, где она, есть ли за ней
         # неизведанное — пересчитывается каждый шаг, когда последний раз не пустила)
         self.exhausted = {}
@@ -278,15 +285,22 @@ class CausalAgent:
                 if a is None:
                     self.macro = None
                 return a
-        if self.now - self.last_food < SUBGOAL_HUNGER or self.now < self.macro_next:
+        if self.now < self.macro_next:
+            return None
+        fed = self.now - self.last_food < SUBGOAL_HUNGER
+        # сытым — только опыты у дверей-аналогий, что ещё ни разу не пустили
+        only = {t for t in self.analog if True not in self.outcomes[t]} if fed else None
+        if fed and not only:
             return None
         self.macro_next = self.now + SUBGOAL_EVERY
         near = SG.bfs(self.map, pos)
-        if any(self.map.get(p) == FOOD for p in near):
+        if not fed and any(self.map.get(p) == FOOD for p in near):
             return None                          # до еды дойти и так: это дело обычного плана
         best = best_t = None
         for t, pt in self.pass_.items():
             if not pt.timed or not self._allowed(t) or not self.count.get(t):
+                continue
+            if only is not None and t not in only:
                 continue
             got, marks = None, set()
             if pt.rite is None:                  # ритуала нет (не проходил или сброс): опыт 4.42
@@ -807,6 +821,14 @@ class CausalAgent:
         elif (self.unknown and self.count[t] <= 2 and True not in self.outcomes[t]
               and all(any(i in inv for inv, _, _ in self.pass_[t].hist) for i in self.items)):
             self.exhausted[t] = (len(self.items), tgt, True, self.now)
+        if (not moved and self.analogy and not self.pass_[t].timed and self.count[t] <= 2
+                and True not in self.outcomes[t]
+                and any(o is not self.pass_[t] and o.timed and o.rite is not None for o in self.pass_.values())):
+            pt = self.pass_[t]
+            pt.go_timed()
+            if pt.hist:                          # попытка, что была до режима времени, — её ориентиры
+                pt.notice(pt.hist[-1][2])
+            self.analog.add(t)
         if not moved and self.doubt and self.max_wait and not self.pass_[t].timed:
             # с последнего сброса знаний (удивление стирает опыт) ни разу не пустила
             h = self.pass_[t].hist
