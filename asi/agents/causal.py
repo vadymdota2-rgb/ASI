@@ -127,7 +127,7 @@ class CausalAgent:
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
-                 analogy=False, perdoor=False, design=False, constitution=True):
+                 analogy=False, perdoor=False, design=False, recent=0, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.paths = {}                         # клетка -> расстояния по карте; пусто, если карта сменилась
@@ -222,6 +222,7 @@ class CausalAgent:
         # опыты у второй двери их не нажимали
         self.perdoor = perdoor
         self.design = design                    # опыт у двери-аналогии — исключение гипотез (4.52, design.py)
+        self.recent = recent                    # свидетельства — последние recent попыток (4.54; 0 — все)
         # дверь -> (при скольких известных предметах исчерпана, где она, есть ли за ней
         # неизведанное — пересчитывается каждый шаг, когда последний раз не пустила)
         self.exhausted = {}
@@ -345,12 +346,14 @@ class CausalAgent:
         return a
 
     def _design(self, door):
-        """Вид правил для опыта-исключения у двери-аналогии (шаг 4.52): из ритуалов других
-        понятых дверей этой жизни; None — опыт прежний. У любой загадки (шаг 4.53) —
-        хуже: см. ROADMAP."""
+        """Язык правил-кандидатов для опыта-исключения у двери-аналогии (шаг 4.52): вид и
+        масштаб из ритуалов других понятых дверей этой жизни, и сколько последних попыток
+        помнить (recent, шаг 4.54; 0 — все). None — опыт прежний. У любой загадки (шаги
+        4.53, 4.54) — хуже: см. ROADMAP."""
         if not self.design or door not in self.analog:
             return None
-        return DS.form([o.rite for t, o in self.pass_.items() if t != door and o.rite is not None])
+        kinds, wins = DS.form([o.rite for t, o in self.pass_.items() if t != door and o.rite is not None])
+        return kinds, wins, self.recent
 
     def _rare(self):
         """Типы-ориентиры: клеток на карте мало (кнопка), а не пол или еда."""

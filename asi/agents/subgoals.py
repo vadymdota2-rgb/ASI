@@ -223,9 +223,10 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
     не пробовал. У двери — EXPLORE_TRIES попыток подряд: так покрывается и фаза цикла.
     bits (шаг 4.43): модель уже есть — сначала ожидаемые биты попыток у двери (info_gain:
     где правдоподобные версии правила расходятся), новизна — при равенстве.
-    design (шаг 4.52, asi/agents/design.py): (виды частей, окна) — прежде всего серия с
-    наибольшей вероятностью открыть дверь по правилам-кандидатам, которые не исключены
-    прошлыми неудачами; новизна — при равенстве."""
+    design (шаг 4.52, asi/agents/design.py): (виды частей, окна, сколько последних попыток
+    помнить) — прежде всего серия с наибольшей вероятностью открыть дверь по
+    правилам-кандидатам, которые не исключены недавними неудачами и проходами; новизна —
+    при равенстве."""
     mp = agent.map
     d = Paths(mp, getattr(agent, "paths", None))
     cells = landmarks(mp, d, pos, marks)
@@ -278,10 +279,11 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
             elif best is None or key > best[0]:
                 best = (key, plan)
     if design is not None and found:
-        kinds, wins = design
+        kinds, wins, recent = design
         rules = DS.sample(marks, kinds, wins, periods, rng)
-        fails = [c for _, moved, c in pt.hist if not moved and c is not None]
-        passes = [c for _, moved, c in pt.hist if moved and c is not None]
+        hist = pt.hist[-recent:] if recent else pt.hist      # недавние свидетельства (шаг 4.54)
+        fails = [c for _, moved, c in hist if not moved and c is not None]
+        passes = [c for _, moved, c in hist if moved and c is not None]
         if len(pt._design_cache) > 4 * len(pt.hist) + 64:
             pt._design_cache.clear()
         sc = DS.scores(rules, fails, [f[2] for f in found], passes=passes, cache=pt._design_cache,

@@ -49,7 +49,7 @@ DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False, "optimism": 0.0, "mix": 0.0, "hyper": 0.0, "think": 0,
            "grammar": False, "invent": False, "grow": False, "probe": 0.0, "recall": 0, "verify": 0.0, "humble": False, "tolerant": False, "firstpass": False, "fit": False, "regrow": False,
            "retest": False, "keep": 0, "carry": False, "binarize": False, "ritual": False, "bounds": 0,
-           "fromstart": False, "subgoals": False, "trials": False, "split": False, "beyond": False, "landmarks": 2, "unknown": 0.0, "analogy": False, "perdoor": False, "design": False}
+           "fromstart": False, "subgoals": False, "trials": False, "split": False, "beyond": False, "landmarks": 2, "unknown": 0.0, "analogy": False, "perdoor": False, "design": False, "recent": 0}
 # что можно менять и в каких пределах
 SPACE = {"explore": (0.02, 2.0), "experiment": (0.02, 3.0), "discount": (0.80, 0.995),
          "stale": (10, 2000), "horizon": (10, 150), "decay": (0.80, 0.999),
@@ -80,6 +80,7 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "analogy": (False, (True,)),          # новая дверь — как понятая дверь этой жизни (4.50)
          "perdoor": (False, (True,)),          # ориентир — до landmarks клеток на загадку (4.51)
          "design": (False, (True,)),           # опыт у двери-аналогии — исключение гипотез (4.52)
+         "recent": (0, (20, 40)),              # опыт-исключение помнит лишь последние N попыток (4.54)
          "firstpass": (False, (True,)),        # чётность в ритуале — не по первому проходу (4.47)
          "tolerant": (False, (True,)),         # фаза ритуала — по самим проходам, если другая часть мешает (4.46)
          "fit": (False, (True,)),              # граница окна «a позже b не больше k» — из опыта

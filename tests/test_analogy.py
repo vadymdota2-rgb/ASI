@@ -76,3 +76,20 @@ class TestPerDoor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDesignGate(unittest.TestCase):
+    """Шаги 4.52, 4.54: опыт-исключение — только у двери-аналогии; форма — из понятой двери,
+    и сколько последних попыток помнить."""
+
+    def test_gate_and_form(self):
+        ag = agent(True)
+        ag.design, ag.recent = True, 20
+        self.assertIsNone(ag._design(RIDDLE2))       # ещё не аналогия
+        fail_at_second(ag)
+        kinds, wins, recent = ag._design(RIDDLE2)
+        self.assertEqual(kinds, ("order",))          # вид — из ритуала первой двери
+        self.assertEqual(recent, 20)
+        self.assertIsNone(ag._design(RIDDLE))        # у понятой двери — прежний опыт
+        ag.design = False
+        self.assertIsNone(ag._design(RIDDLE2))
