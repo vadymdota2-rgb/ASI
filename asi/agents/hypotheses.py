@@ -488,18 +488,19 @@ class Passability:
                 vals[(lit, j)] = isinstance(v, str) or not lo <= v <= hi
             return vals[(lit, j)]
 
-        def ok(lits):
-            return all(any(bad(lit, j) for lit in lits) for j in range(len(fails)))
-
         rank = {lit: order[k] for k, lit in enumerate(g)}
         for lit in sorted(g, key=lambda x: -rank[x]):
             i = g.index(lit)
             rest = g[:i] + g[i + 1:]
-            if ok(rest):
+            # отказы, которым не противоречит ни одно другое условие, — их объясняет только
+            # это: убрать, если таких нет; расширять, пока каждому из них противоречит
+            # (отказы, объяснённые другими, от этого условия не зависят — их не перебирать)
+            need = [j for j in range(len(fails)) if not any(bad(other, j) for other in rest)]
+            if not need:
                 g = rest
                 continue
             for wider in self._wider(lit):
-                if not ok(rest[:i] + [wider] + rest[i:]):
+                if not all(bad(wider, j) for j in need):
                     break
                 g = rest[:i] + [wider] + rest[i:]
         return g

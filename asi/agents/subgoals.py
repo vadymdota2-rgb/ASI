@@ -111,7 +111,9 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
     best = [None]
 
     def judge(seq, at, k):
-        """seq — нажатия [(тип, клетка, шаг)]; at — где я, k — сколько шагов прошло."""
+        """seq — нажатия [(тип, клетка, шаг)]; at — где я, k — сколько шагов прошло.
+        Ситуация попытки одна на серию: от двери и ожидания зависит только время."""
+        ctx = None
         for p in doors:
             g = d(at, p)
             if g is None:
@@ -119,10 +121,12 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
             total = k + g
             if best[0] is not None and total >= best[0][0]:
                 continue
+            if ctx is None:
+                ctx = arrive(agent, door, seq, 0)
             for w in range(max_wait + 1):
                 if best[0] is not None and total + w >= best[0][0]:
                     break
-                ctx = arrive(agent, door, seq, total + w)
+                ctx["t"] = agent.now + total + w - 1
                 if any(pt._cond(r, inv, ctx) is True for r in rules):
                     best[0] = (total + w, [c for _, c, _ in seq], p, w)
                     break

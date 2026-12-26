@@ -115,3 +115,51 @@ class TestRitual(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWiden(unittest.TestCase):
+    """Ревизия после 4.54: _widen перебирает лишь отказы, которые объясняет только
+    расширяемое условие. Сверка с прежним перебором всех отказов на случайных данных."""
+
+    @staticmethod
+    def reference(p, g, fails, order):
+        def bad(lit, j):
+            a, lo, hi = lit
+            v = p._cond(a, *fails[j])
+            return isinstance(v, str) or not lo <= v <= hi
+
+        def ok(lits):
+            return all(any(bad(lit, j) for lit in lits) for j in range(len(fails)))
+
+        rank = {lit: order[k] for k, lit in enumerate(g)}
+        for lit in sorted(g, key=lambda x: -rank[x]):
+            i = g.index(lit)
+            rest = g[:i] + g[i + 1:]
+            if ok(rest):
+                g = rest
+                continue
+            for wider in p._wider(lit):
+                if not ok(rest[:i] + [wider] + rest[i:]):
+                    break
+                g = rest[:i] + [wider] + rest[i:]
+        return g
+
+    def test_same_as_full_check(self):
+        import random
+        rng = random.Random(7)
+        p = door(bounds=3)
+        marks = [BUTTON, BUTTON2, BUTTON3]
+        for _ in range(300):
+            def one():
+                t = rng.randrange(100, 400)
+                last = {x: t - rng.randrange(1, 30) for x in marks if rng.random() < 0.8}
+                inv = frozenset({KEY}) if rng.random() < 0.5 else frozenset()
+                return inv, ctx(t, last, {x: rng.randrange(0, 4) for x in marks})
+            fails = [one() for _ in range(rng.randrange(1, 12))]
+            pool = [(KEY, 1, 1), (("since", BUTTON, 16), 0, rng.randrange(2, 9)),
+                    (("count", BUTTON2, 3), rng.randrange(1, 4), 3), (("t", 10), 0, rng.randrange(2, 6)),
+                    (("prog", ("dt", BUTTON, BUTTON2), ("in", rng.randrange(3, 12))), 1, 1),
+                    (("after", BUTTON3, BUTTON), 1, 1)]
+            g = rng.sample(pool, rng.randrange(1, len(pool) + 1))
+            order = rng.sample(range(len(g)), len(g))
+            self.assertEqual(p._widen(list(g), fails, order), self.reference(p, list(g), fails, order))
