@@ -79,46 +79,84 @@ def sample(marks, kinds, wins, periods, rng, n=RULES):
     return rules
 
 
+_UNIVERSE = {}
+
+
+def universe(marks, kinds, wins, periods):
+    """Все части, которые sample может взять для этих ориентиров, видов и окон: их значения
+    в прошлых попытках считаются один раз и помнятся строкой (values). Один и тот же
+    кортеж на одни и те же доводы — кэш строк узнаёт его сразу."""
+    key = (tuple(sorted(marks)), tuple(kinds), tuple(wins), periods)
+    if key not in _UNIVERSE:
+        _UNIVERSE[key] = _universe(*key)
+    return _UNIVERSE[key]
+
+
+def _universe(marks, kinds, wins, periods):
+    out = []
+    for x in marks:
+        others = [m for m in marks if m != x]
+        if "order" in kinds:
+            out.append(("order", x))
+        if "after" in kinds:
+            out += [("after", x, y) for y in others]
+        if "since" in kinds:
+            out.append(("since", x, periods))
+        if "count" in kinds:
+            out.append(("count", x, 3))
+        if "odd" in kinds:
+            out.append(("prog", ("n", x), ("mod", 2)))
+        if "gap" in kinds:
+            out += [("prog", ("dt", y, x), ("in", w)) for y in others for w in wins]
+    return tuple(out)
+
+
 def values(atoms, ctxs, cache=None):
     """Значения частей atoms в ситуациях ctxs: строки — ситуации, столбцы — части; NaN —
-    «не было» (часть не определена). cache: id(ctx) -> (ctx, {часть: значение})."""
+    «не было» (часть не определена). cache: id(ctx) -> (ctx, atoms, строка значений)."""
     out = np.full((len(ctxs), len(atoms)), np.nan)
     for i, c in enumerate(ctxs):
-        got = None
         if cache is not None:
             hit = cache.get(id(c))
-            if hit is not None and hit[0] is c:
-                got = hit[1]
-            else:
-                got = {}
-                cache[id(c)] = (c, got)
+            if hit is not None and hit[0] is c and hit[1] is atoms:
+                out[i] = hit[2]
+                continue
         for j, a in enumerate(atoms):
-            if got is not None and a in got:
-                v = got[a]
-            else:
-                v = Passability._cond(a, frozenset(), c)
-                if got is not None:
-                    got[a] = v
+            v = Passability._cond(a, frozenset(), c)
             if not isinstance(v, str):
                 out[i, j] = float(v)
+        if cache is not None:
+            cache[id(c)] = (c, atoms, out[i].copy())
     return out
 
 
 def truth(rules, col, table):
-    """Верно ли каждое правило в каждой ситуации: (правила × ситуации)."""
-    out = np.ones((len(rules), table.shape[0]), dtype=bool)
+    """Верно ли каждое правило в каждой ситуации: (правила × ситуации). Каждая часть с
+    отрезком считается один раз; правило — «и» своих (до трёх) частей."""
+    rows, where = [np.ones(table.shape[0], dtype=bool)], {}
+    idx = np.zeros((len(rules), max((len(r) for r in rules), default=1)), dtype=int)
     for r, rule in enumerate(rules):
-        for a, lo, hi in rule:
-            v = table[:, col[a]]
-            out[r] &= (v >= lo) & (v <= hi)      # NaN — ложь
+        for j, (a, lo, hi) in enumerate(rule):
+            key = (a, lo, hi)
+            if key not in where:
+                v = table[:, col[a]]
+                where[key] = len(rows)
+                rows.append((v >= lo) & (v <= hi))       # NaN — ложь
+            idx[r, j] = where[key]
+    parts = np.array(rows)
+    out = parts[idx[:, 0]]
+    for j in range(1, idx.shape[1]):
+        out = out & parts[idx[:, j]]
     return out
 
 
-def scores(rules, fails, candidates, passes=(), eps=EPS, eps_pass=EPS_PASS, cache=None):
+def scores(rules, fails, candidates, passes=(), eps=EPS, eps_pass=EPS_PASS, cache=None, atoms=None):
     """Вес каждого кандидата после неудач fails и проходов passes и для каждой серии — сумма
     весов тех, что верны хотя бы в одной из её попыток. candidates — список серий, серия —
-    список ситуаций попыток. Возвращает массив оценок серий (доля от суммы весов)."""
-    atoms = sorted({a for rule in rules for a, _, _ in rule}, key=repr)
+    список ситуаций попыток. atoms — все части (universe), иначе — из самих кандидатов.
+    Возвращает массив оценок серий (доля от суммы весов)."""
+    if atoms is None:
+        atoms = tuple(sorted({a for rule in rules for a, _, _ in rule}, key=repr))
     col = {a: j for j, a in enumerate(atoms)}
     w = np.ones(len(rules))
     if fails:

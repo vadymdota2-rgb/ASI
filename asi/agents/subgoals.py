@@ -23,6 +23,8 @@
 
 from collections import deque
 
+import numpy as np
+
 from . import design as DS
 from .grid import DIRS, EMPTY, FOOD, STAY
 
@@ -99,7 +101,7 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
     после которой верно хоть одно из правил rules (ритуал «И» модели двери pt): дверь,
     по модели, пустит. None — такой нет."""
     mp = agent.map
-    d = Paths(mp)
+    d = Paths(mp, getattr(agent, "paths", None))
     cells = landmarks(mp, d, pos, marks)
     doors = [p for p, t in mp.items() if t == door]
     if not doors:
@@ -149,15 +151,21 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
 
 class Paths:
     """Длины кратчайших путей по знакомой карте (поиск в ширину от каждой клетки — по разу).
-    В кнопку или дверь входят с соседней клетки: путь до неё — до соседа и шаг."""
+    В кнопку или дверь входят с соседней клетки: путь до неё — до соседа и шаг. cache —
+    общий словарь агента (CausalAgent.paths): между вызовами поиск повторялся в 9 случаях
+    из 10; агент опустошает его при любой перемене на карте."""
 
-    def __init__(self, mp):
-        self.mp, self.dist = mp, {}
+    def __init__(self, mp, cache=None):
+        self.mp, self.dist = mp, ({} if cache is None else cache)
 
-    def __call__(self, a, b):
+    def reach(self, a):
+        """Расстояния от a до всех достижимых клеток (не менять: словарь общий)."""
         if a not in self.dist:
             self.dist[a] = bfs(self.mp, a)
-        da = self.dist[a]
+        return self.dist[a]
+
+    def __call__(self, a, b):
+        da = self.reach(a)
         if b in da:
             return da[b]
         best = min((da[n] for n in _near(b) if n in da), default=None)
@@ -219,7 +227,7 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
     наибольшей вероятностью открыть дверь по правилам-кандидатам, которые не исключены
     прошлыми неудачами; новизна — при равенстве."""
     mp = agent.map
-    d = Paths(mp)
+    d = Paths(mp, getattr(agent, "paths", None))
     cells = landmarks(mp, d, pos, marks)
     marks = [x for x in marks if cells[x]]
     doors = [p for p, t in mp.items() if t == door]
@@ -228,6 +236,11 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
     periods = pt.periods
     found = []                                   # (ключ, план, ситуации попыток) — для design
     fails = [features(pt, marks, i, c, periods) for i, moved, c in pt.hist if not moved and c is not None]
+    # новизна — наименьшее число несовпавших признаков с прошлыми неудачами; признаки — в
+    # коды (равные значения — один код), сравнение — в numpy: раньше это была половина опыта
+    codes = {}
+    code = lambda f: [codes.setdefault(v, len(codes)) for v in f]      # noqa: E731
+    past = np.array([code(h) for h in fails]) if fails else None
     best = None
     for _ in range(draws):
         order = []
@@ -253,7 +266,7 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
                 continue
             g, p = min(ends)
             f = features(pt, marks, inv, arrive(agent, door, seq, k + g), periods)
-            far = min((sum(a != b for a, b in zip(f, h)) for h in fails), default=len(f))
+            far = int((past != np.array(code(f))).sum(axis=1).min()) if past is not None else len(f)
             key = (far, -(k + g))
             if bits:
                 gain = sum(pt.info_gain(inv, ctx=arrive(agent, door, seq, k + g + w))
@@ -271,7 +284,8 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
         passes = [c for _, moved, c in pt.hist if moved and c is not None]
         if len(pt._design_cache) > 4 * len(pt.hist) + 64:
             pt._design_cache.clear()
-        sc = DS.scores(rules, fails, [f[2] for f in found], passes=passes, cache=pt._design_cache)
+        sc = DS.scores(rules, fails, [f[2] for f in found], passes=passes, cache=pt._design_cache,
+                       atoms=DS.universe(marks, kinds, wins, periods))
         best = max(((((round(float(v), 4),) if rules else ()) + f[0], f[1]) for v, f in zip(sc, found)),
                    key=lambda b: b[0])
     return best and best[1]

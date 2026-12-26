@@ -42,6 +42,21 @@ class TestSubgoals(unittest.TestCase):
         self.assertEqual(d[(1, 3)], 4)            # в обход: вниз, вправо ×2, вверх
         self.assertIsNone(SG.first_step(mp, (1, 1), (1, 1)))
 
+    def test_paths_cache(self):
+        """Общий кэш путей агента: повтор не ищет заново, перемена на карте его опустошает."""
+        from asi.agents.causal import CausalAgent
+        ag = CausalAgent(seed=0)
+        ag._see(room())
+        d = SG.Paths(ag.map, ag.paths)
+        self.assertEqual(d((1, 1), (1, 3)), 4)          # в обход ключа по нижнему ряду
+        self.assertIn((1, 1), ag.paths)
+        self.assertIs(SG.Paths(ag.map, ag.paths).reach((1, 1)), ag.paths[(1, 1)])
+        ag._see({(1, 3): EMPTY})                 # то же, что было: кэш цел
+        self.assertIn((1, 1), ag.paths)
+        ag._see({(2, 3): WALL})                  # перемена: кэш пуст, путь — заново
+        self.assertEqual(ag.paths, {})
+        self.assertIsNone(SG.Paths(ag.map, ag.paths)((1, 1), (1, 3)))   # обход закрыт
+
     def test_plan_orders_buttons(self):
         mp = room()
         pt = door_model()

@@ -80,9 +80,9 @@ class TestRitual(unittest.TestCase):
         # отказы: без ключа (всё прочее как при проходе) — ключ нужен
         for t in (130, 160, 190):
             p.learn(frozenset(), False, ctx(t, {BUTTON: t - 3, BUTTON2: t - 5}, {BUTTON: 1, BUTTON2: 1}))
-        g = {a for a, _, _ in p.rite_g[1]}
+        g = {a for a, _, _ in p.rite_gs[0][1]}
         self.assertEqual(g, {KEY})
-        self.assertIn(p.rite_g, p.hyps)
+        self.assertIn(p.rite_gs[0], p.hyps)
         self.assertTrue(g < {a for a, _, _ in p.rite[1]})
 
     def test_widen_general(self):

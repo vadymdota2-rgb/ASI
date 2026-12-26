@@ -130,6 +130,7 @@ class CausalAgent:
                  analogy=False, perdoor=False, design=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
+        self.paths = {}                         # клетка -> расстояния по карте; пусто, если карта сменилась
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
         self.promise = {}                       # сколько бит обещал план, ведущий к клетке типа t
         agent = self
@@ -300,7 +301,7 @@ class CausalAgent:
         if fed and not only:
             return None
         self.macro_next = self.now + SUBGOAL_EVERY
-        near = SG.bfs(self.map, pos)
+        near = SG.Paths(self.map, self.paths).reach(pos)
         if not fed and any(self.map.get(p) == FOOD for p in near):
             return None                          # до еды дойти и так: это дело обычного плана
         best = best_t = None
@@ -345,7 +346,8 @@ class CausalAgent:
 
     def _design(self, door):
         """Вид правил для опыта-исключения у двери-аналогии (шаг 4.52): из ритуалов других
-        понятых дверей этой жизни; None — опыт прежний."""
+        понятых дверей этой жизни; None — опыт прежний. У любой загадки (шаг 4.53) —
+        хуже: см. ROADMAP."""
         if not self.design or door not in self.analog:
             return None
         return DS.form([o.rite for t, o in self.pass_.items() if t != door and o.rite is not None])
@@ -518,20 +520,27 @@ class CausalAgent:
         got = [(x, age, 0) for age, x in got if age <= self.max_wait][:self.slots]
         return tuple(got) or None
 
-    def act(self, obs):
-        pos, inv0 = obs["pos"], obs["inventory"]
-        self.now += 1
-        for p, t in obs["view"].items():
+    def _see(self, view):
+        """Увиденное — на карту: тип клетки, когда видел, сколько клеток каждого типа.
+        Перемена на карте опустошает кэш путей (paths)."""
+        for p, t in view.items():
             t = 0 if t == 3 else t               # люди ходят: на карту не кладём
             old = self.map.get(p)
             if old is not None:
                 self.revisit.look(self.now - self.seen[p], old, t)
             if old != t:                         # сколько клеток каждого типа на карте
+                if self.paths:
+                    self.paths.clear()
                 if old is not None:
                     self.count[old] -= 1
                 self.count[t] += 1
             self.map[p] = t
             self.seen[p] = self.now
+
+    def act(self, obs):
+        pos, inv0 = obs["pos"], obs["inventory"]
+        self.now += 1
+        self._see(obs["view"])
         if self.exhausted:
             # вопрос «открывается ли» стоит опыта, только пока за дверью есть неизведанное:
             # за дверью, за которой видна знакомая сторона, правило — не загадка мира, а его
@@ -546,7 +555,7 @@ class CausalAgent:
                     # карту обходить, только когда ответ нужен (_cell_bits его читает
                     # лишь при этих же условиях): иначе обход на каждом шаге
                     if near is None:
-                        near = SG.bfs(self.map, tuple(pos))
+                        near = SG.Paths(self.map, self.paths).reach(tuple(pos))
                     self.exhausted[t] = (k, door, SG.prospect(self.map, self.seen, self.now, door, near)[1] > 0, when)
         if self.subgoals:
             a = self._subgoal(tuple(pos), inv0)

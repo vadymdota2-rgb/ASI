@@ -94,7 +94,7 @@ class Passability:
         # bounds >= 3 (шаг 4.40): G — до трёх версий, и числа в них самые общие, что ещё
         # отделяют отказы («кнопка не дальше 7», а не «не дальше 4», как при проходах); при
         # равных потерях G идёт раньше S — агент пробует там, где версии расходятся
-        self.bounds, self.rite_g, self.rite_gs = bounds, None, []
+        self.bounds, self.rite_gs = bounds, []
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -545,7 +545,6 @@ class Passability:
         if self.bounds >= 3 and new in self.hyps and new not in gs:
             self.hyps[new] = self.hyps.pop(new)  # при равных потерях первой — G (короче)
         self.rite, self.rite_gs = new, gs
-        self.rite_g = gs[0] if gs else None
         self._short = None
 
     def _recall(self):
