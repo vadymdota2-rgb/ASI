@@ -35,6 +35,7 @@ from .formula import FEATURES, default_formula, evaluate_formula, formula_text
 from .grid import DIRS, FOOD, STAY
 from .hypotheses import COUNT, DECAY, MODS, NEVER, NO_DATA, PLAUSIBLE, WINDOWS, Passability, _h2
 from .revisit import Revisit
+from . import design as DS
 from . import subgoals as SG
 
 # гипотезы — hypotheses.py, формула — formula.py; имена отсюда — для совместимости
@@ -126,7 +127,7 @@ class CausalAgent:
                  invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
-                 analogy=False, perdoor=False, constitution=True):
+                 analogy=False, perdoor=False, design=False, constitution=True):
         self.rng = random.Random(seed)
         self.map, self.seen, self.now = {}, {}, 0
         self.last_on = {}                       # память событий: когда я последний раз вступал на тип
@@ -219,6 +220,7 @@ class CausalAgent:
         # и в 3–4 местах: с порогом на одну загадку они переставали быть ориентирами, и
         # опыты у второй двери их не нажимали
         self.perdoor = perdoor
+        self.design = design                    # опыт у двери-аналогии — исключение гипотез (4.52, design.py)
         # дверь -> (при скольких известных предметах исчерпана, где она, есть ли за ней
         # неизведанное — пересчитывается каждый шаг, когда последний раз не пустила)
         self.exhausted = {}
@@ -310,7 +312,8 @@ class CausalAgent:
             got, marks = None, set()
             if pt.rite is None:                  # ритуала нет (не проходил или сброс): опыт 4.42
                 if self.trials and True not in self.outcomes[t]:   # и после сброса знаний — не опять
-                    got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks), self.rng)
+                    got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks), self.rng,
+                                     design=self._design(t))
             elif self.macro_bad.get(t) != (pt.rite, tuple(pt.rite_gs)):   # по этой модели уже не вышло
                 for h in (pt.rite, *pt.rite_gs, pt.best()):
                     marks |= events_in(h)
@@ -321,7 +324,8 @@ class CausalAgent:
             if got is None and self.split and True in self.outcomes[t]:
                 # план по модели исчерпан, а дверь когда-то пускала: опыт там, где версии
                 # правила расходятся (шаг 4.43) — иначе модель стоит: учится она только на попытках.
-                got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks | marks), self.rng, bits=True)
+                got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks | marks), self.rng, bits=True,
+                                 design=self._design(t))
             if got is not None:
                 # что за дверью (шаг 4.44): еда, неизведанное или пусто — дверь за дверью иначе
                 # водит туда-обратно через ближнюю, назад, откуда пришёл
@@ -338,6 +342,13 @@ class CausalAgent:
         if a is None:
             self.macro = None
         return a
+
+    def _design(self, door):
+        """Вид правил для опыта-исключения у двери-аналогии (шаг 4.52): из ритуалов других
+        понятых дверей этой жизни; None — опыт прежний."""
+        if not self.design or door not in self.analog:
+            return None
+        return DS.form([o.rite for t, o in self.pass_.items() if t != door and o.rite is not None])
 
     def _rare(self):
         """Типы-ориентиры: клеток на карте мало (кнопка), а не пол или еда."""

@@ -23,6 +23,7 @@
 
 from collections import deque
 
+from . import design as DS
 from .grid import DIRS, EMPTY, FOOD, STAY
 
 MAX_STEPS = 4          # сколько нажатий в последовательности
@@ -207,13 +208,16 @@ def features(pt, marks, inv, ctx, periods):
     return tuple(out)
 
 
-def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=False):
+def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=False, design=None):
     """Опыт до первого прохода (шаг 4.42): правило двери ещё ничем не подсказано. Из draws
     случайных серий нажатий (каждая кнопка 0–2 раза, в случайном порядке) — та, после
     которой попытка дальше всего от всех неудачных (по features): пробовать то, чего ещё
     не пробовал. У двери — EXPLORE_TRIES попыток подряд: так покрывается и фаза цикла.
     bits (шаг 4.43): модель уже есть — сначала ожидаемые биты попыток у двери (info_gain:
-    где правдоподобные версии правила расходятся), новизна — при равенстве."""
+    где правдоподобные версии правила расходятся), новизна — при равенстве.
+    design (шаг 4.52, asi/agents/design.py): (виды частей, окна) — прежде всего серия с
+    наибольшей вероятностью открыть дверь по правилам-кандидатам, которые не исключены
+    прошлыми неудачами; новизна — при равенстве."""
     mp = agent.map
     d = Paths(mp)
     cells = landmarks(mp, d, pos, marks)
@@ -222,6 +226,7 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
     if not doors or not marks:
         return None
     periods = pt.periods
+    found = []                                   # (ключ, план, ситуации попыток) — для design
     fails = [features(pt, marks, i, c, periods) for i, moved, c in pt.hist if not moved and c is not None]
     best = None
     for _ in range(draws):
@@ -254,9 +259,21 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
                 gain = sum(pt.info_gain(inv, ctx=arrive(agent, door, seq, k + g + w))
                            for w in range(EXPLORE_TRIES))
                 key = (round(gain, 3),) + key
-            if best is None or key > best[0]:
-                best = (key, {"way": [c for _, c, _ in seq], "door": p, "wait": 0, "len": k + g,
-                              "tries": EXPLORE_TRIES})
+            plan = {"way": [c for _, c, _ in seq], "door": p, "wait": 0, "len": k + g, "tries": EXPLORE_TRIES}
+            if design is not None:
+                found.append((key, plan, [arrive(agent, door, seq, k + g + w) for w in range(EXPLORE_TRIES)]))
+            elif best is None or key > best[0]:
+                best = (key, plan)
+    if design is not None and found:
+        kinds, wins = design
+        rules = DS.sample(marks, kinds, wins, periods, rng)
+        fails = [c for _, moved, c in pt.hist if not moved and c is not None]
+        passes = [c for _, moved, c in pt.hist if moved and c is not None]
+        if len(pt._design_cache) > 4 * len(pt.hist) + 64:
+            pt._design_cache.clear()
+        sc = DS.scores(rules, fails, [f[2] for f in found], passes=passes, cache=pt._design_cache)
+        best = max(((((round(float(v), 4),) if rules else ()) + f[0], f[1]) for v, f in zip(sc, found)),
+                   key=lambda b: b[0])
     return best and best[1]
 
 
