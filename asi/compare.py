@@ -10,6 +10,9 @@
 Здесь считаются только миры, где исходы различаются: сколько выиграл новый, сколько
 проиграл, и двусторонний знаковый критерий — вероятность такого перекоса, если разницы нет.
 Настройка — improved.json, поверх неё --base (база) и ручки нового варианта.
+
+--know (шаг 4.60) — ещё и знание правила без поведения (asi/probe.py) к шагам 2000 и
+концу жизни: средние и знаковый критерий по мирам, где знание нового выше или ниже.
 """
 
 import argparse
@@ -44,8 +47,15 @@ def paired(base, new):
             sign_test(win, lose))
 
 
+KNOW_AT = (2000, STEPS - 1)
+
+
 def _life(job):
-    cfg, level, seed = job
+    cfg, level, seed, know = job
+    if know:
+        from .probe import knowledge
+        got, k = knowledge(cfg, level, seed, KNOW_AT)
+        return (level, seed), (got, *(x[0] for x in k))
     env, _ = world(seed, level)
     agent = CausalAgent(seed=seed, **cfg)
     watch, seen = exam.grasp_watch(agent, env, STEPS)
@@ -53,14 +63,26 @@ def _life(job):
     return (level, seed), exam.grasped(seen)
 
 
-def grasp(cfg, worlds):
-    """{(уровень, мир): понял ли} для настройки cfg на мирах worlds = [(уровень, мир)]."""
-    jobs = [(cfg, lv, s) for lv, s in worlds]
+def grasp(cfg, worlds, know=False):
+    """{(уровень, мир): понял ли} для настройки cfg на мирах worlds = [(уровень, мир)];
+    с know — {(уровень, мир): (понял ли, знание к шагам KNOW_AT...)}."""
+    jobs = [(cfg, lv, s, know) for lv, s in worlds]
     if (os.cpu_count() or 1) > 1:
         import multiprocessing as mp
         with mp.get_context("fork").Pool(os.cpu_count()) as pool:
             return dict(pool.map(_life, jobs))
     return dict(map(_life, jobs))
+
+
+def paired_know(base, new, i):
+    """Знание к шагу KNOW_AT[i]: (среднее базы, нового, выше у нового, ниже, p)."""
+    common = sorted(set(base) & set(new))
+    b = [base[s][1 + i] for s in common]
+    w = [new[s][1 + i] for s in common]
+    win = sum(y > x for x, y in zip(b, w))
+    lose = sum(y < x for x, y in zip(b, w))
+    n = max(len(common), 1)
+    return sum(b) / n, sum(w) / n, win, lose, sign_test(win, lose)
 
 
 def levels(text):
@@ -78,6 +100,7 @@ def main():
     ap.add_argument("--level", required=True, help="уровень или a-b")
     ap.add_argument("--seeds", required=True, help="a:b")
     ap.add_argument("--base", default="", help="ручки базы: k=v,k=v")
+    ap.add_argument("--know", action="store_true", help="ещё и знание без поведения (asi/probe.py)")
     ap.add_argument("knobs", nargs="+", help="ручки нового варианта, k=v")
     a = ap.parse_args()
     lo, hi = map(int, a.seeds.split(":"))
@@ -85,12 +108,22 @@ def main():
     base = dict(cfg, **_knobs([x for x in a.base.split(",") if x]))
     new = dict(base, **_knobs(a.knobs))
     worlds = [(lv, s) for lv in levels(a.level) for s in range(lo, hi)]
-    old, got = grasp(base, worlds), grasp(new, worlds)
-    n, b, w, win, lose, p = paired(old, got)
+    old, got = grasp(base, worlds, a.know), grasp(new, worlds, a.know)
+    flat = (lambda d: {k: v[0] for k, v in d.items()}) if a.know else (lambda d: d)
+    n, b, w, win, lose, p = paired(flat(old), flat(got))
     print(f"уровень {a.level}, миров {n}: база {b}, новый {w}; новый выиграл {win}, проиграл {lose}; p = {p:.3f}")
+    for i, t in enumerate(KNOW_AT if a.know else ()):
+        kb, kw, kwin, klose, kp = paired_know(old, got, i)
+        print(f"  знание к шагу {t}: база {kb:.3f}, новый {kw:.3f}; выше {kwin}, ниже {klose}; p = {kp:.3g}")
     for lv in levels(a.level) if "-" in a.level else ():
-        one = paired({k: v for k, v in old.items() if k[0] == lv}, {k: v for k, v in got.items() if k[0] == lv})
-        print(f"  уровень {lv}: база {one[1]}, новый {one[2]}; +{one[3]} −{one[4]}")
+        one_b = {k: v for k, v in old.items() if k[0] == lv}
+        one_w = {k: v for k, v in got.items() if k[0] == lv}
+        one = paired(flat(one_b), flat(one_w))
+        tail = ""
+        if a.know:
+            kb, kw, kwin, klose, kp = paired_know(one_b, one_w, len(KNOW_AT) - 1)
+            tail = f"; знание {kb:.3f} → {kw:.3f} (+{kwin} −{klose}, p = {kp:.2g})"
+        print(f"  уровень {lv}: база {one[1]}, новый {one[2]}; +{one[3]} −{one[4]}{tail}")
 
 
 if __name__ == "__main__":

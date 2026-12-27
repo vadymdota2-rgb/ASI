@@ -20,6 +20,15 @@ class TestCompare(unittest.TestCase):
         self.assertEqual((n, b, w, win, lose), (4, 2, 3, 2, 1))
         self.assertEqual(p, 1.0)
 
+    def test_paired_know(self):
+        base = {1: (True, 0.6, 0.7), 2: (False, 0.5, 0.5), 3: (True, 0.9, 0.9)}
+        new = {1: (True, 0.6, 0.8), 2: (True, 0.7, 0.6), 3: (True, 0.9, 0.8)}
+        kb, kw, win, lose, p = compare.paired_know(base, new, 1)
+        self.assertAlmostEqual(kb, 0.7)
+        self.assertAlmostEqual(kw, 2.2 / 3)
+        self.assertEqual((win, lose), (2, 1))
+        self.assertEqual(compare.paired_know(base, new, 0)[2:4], (1, 0))   # равные — не в счёт
+
 
 class TestPhases(unittest.TestCase):
     def test_oracle_reset(self):

@@ -64,7 +64,8 @@ class Passability:
     def __init__(self, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA, forget=1.0, clock=None,
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
-                 binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False):
+                 binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
+                 sfirst=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -107,7 +108,10 @@ class Passability:
         # равных потерях G идёт раньше S — агент пробует там, где версии расходятся
         # (аудит 4.57: на 320 новых мирах bounds = 2 понял 263 против 234 — лишние версии
         # G перетягивали опыты у верного правила; поколение 43 — bounds = 2)
-        self.bounds, self.rite_gs = bounds, []
+        # sfirst (шаг 4.60): при bounds >= 3 при равных потерях первой — всё же S, как при
+        # bounds = 2: агент ведёт себя осторожно, но версий G три, и модель двери знает
+        # правило шире (asi/probe.py: 0.864 против 0.769 на 160 новых мирах; поколение 44)
+        self.bounds, self.rite_gs, self.sfirst = bounds, [], sfirst
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -566,10 +570,11 @@ class Passability:
         for old in (self.rite, *self.rite_gs):   # прежние границы, если их больше нет
             if old is not None and old not in keep:
                 self.hyps.pop(old, None)
-        for item in ((*gs, new) if self.bounds >= 3 else (new, *gs)):   # G может совпасть с S
+        gfirst = self.bounds >= 3 and not self.sfirst
+        for item in ((*gs, new) if gfirst else (new, *gs)):   # G может совпасть с S
             if item is not None:
                 self.add_item(item)
-        if self.bounds >= 3 and new in self.hyps and new not in gs:
+        if gfirst and new in self.hyps and new not in gs:
             self.hyps[new] = self.hyps.pop(new)  # при равных потерях первой — G (короче)
         self.rite, self.rite_gs = new, gs
         self._short = None
