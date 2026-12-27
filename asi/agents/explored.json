@@ -5,11 +5,11 @@
  "compose": 1,
  "doubt": 1,
  "forget": 3,
- "fromstart": 1,
+ "fromstart": 2,
  "hyper": 2,
- "landmarks": 1,
+ "landmarks": 2,
  "mix": 2,
- "optimism": 2,
+ "optimism": 3,
  "tolerant": 2,
  "trail": 1
 }
