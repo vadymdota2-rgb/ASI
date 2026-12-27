@@ -26,12 +26,13 @@ from .curriculum import CHANGE_AT, world
 PHASES = ((0, CHANGE_AT), (CHANGE_AT, STEPS // 2), (STEPS // 2, 3 * STEPS // 4), (3 * STEPS // 4, STEPS))
 
 
-def door_phases(cfg, level, seed, reset=None):
+def door_phases(cfg, level, seed, reset=None, bounds=None):
     """-> (понял ли, [[попыток, верных, проходов, ложных «пустит»] по фазам], [шаги перемен])."""
     env, _ = world(seed, level)
     agent = CausalAgent(seed=seed, **cfg)
     grasp, seen = exam.grasp_watch(agent, env, STEPS)
-    stat = [[0, 0, 0, 0] for _ in PHASES]
+    bounds = bounds or PHASES
+    stat = [[0, 0, 0, 0] for _ in bounds]
     changes = []
 
     def watch(t, obs, a, nobs):
@@ -51,7 +52,7 @@ def door_phases(cfg, level, seed, reset=None):
             return
         moved = nobs["pos"] != obs["pos"]
         sure = pt.predict(obs["inventory"], ctx=agent._context(RIDDLE))[0] >= 0.5
-        s = stat[next(i for i, (lo, hi) in enumerate(PHASES) if lo <= t < hi)]
+        s = stat[next(i for i, (lo, hi) in enumerate(bounds) if lo <= t < hi)]
         s[0] += 1
         s[1] += sure == moved
         s[2] += moved
@@ -70,11 +71,14 @@ def main():
     ap.add_argument("--level", type=int, default=16)
     ap.add_argument("--seeds", default="200:280")
     ap.add_argument("--reset", type=int, default=None, help="оракул: сбросить знание о двери в этом шаге")
+    ap.add_argument("--phases", default=None, help="границы фаз, например 0,500,1000,2000,4000")
     ap.add_argument("knobs", nargs="*", help="ручки поверх improved.json")
     a = ap.parse_args()
     cfg = dict(json.loads(CONFIG.read_text())["config"], **_knobs(a.knobs))
     lo, hi = map(int, a.seeds.split(":"))
-    jobs = [(cfg, a.level, s, a.reset) for s in range(lo, hi)]
+    cuts = [int(x) for x in a.phases.split(",")] if a.phases else None
+    bounds = tuple(zip(cuts, cuts[1:])) if cuts else PHASES
+    jobs = [(cfg, a.level, s, a.reset, bounds) for s in range(lo, hi)]
     if (os.cpu_count() or 1) > 1:
         import multiprocessing as mp
         with mp.get_context("fork").Pool(os.cpu_count()) as pool:
@@ -82,7 +86,7 @@ def main():
     else:
         res = list(map(_job, jobs))
     print(f"уровень {a.level}, миров {len(res)}: понял {sum(g for _, (g, _, _) in res)}")
-    print("мир понял  " + "  ".join(f"{lo}–{hi}" for lo, hi in PHASES) + "  (попыток/верных/проходов/ложных «пустит»)  перемены")
+    print("мир понял  " + "  ".join(f"{lo}–{hi}" for lo, hi in bounds) + "  (попыток/верных/проходов/ложных «пустит»)  перемены")
     for s, (g, stat, ch) in res:
         print(s, int(g), "  ".join("/".join(map(str, x)) for x in stat), ",".join(map(str, ch)) or "-")
 
