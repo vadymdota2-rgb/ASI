@@ -1,8 +1,8 @@
-"""Шаг 4.56: парное сравнение и знаковый критерий (asi/compare.py)."""
+"""Шаг 4.56: парное сравнение и знаковый критерий (asi/compare.py); шаг 4.58: дверь по фазам (asi/phases.py)."""
 
 import unittest
 
-from asi import compare
+from asi import compare, phases
 
 
 class TestCompare(unittest.TestCase):
@@ -19,6 +19,22 @@ class TestCompare(unittest.TestCase):
         n, b, w, win, lose, p = compare.paired(base, new)
         self.assertEqual((n, b, w, win, lose), (4, 2, 3, 2, 1))
         self.assertEqual(p, 1.0)
+
+
+class TestPhases(unittest.TestCase):
+    def test_oracle_reset(self):
+        """Оракул сбрасывает знание о двери в шаге 1500: перемена записана там; счёт фаз согласован."""
+        import json
+        cfg = json.loads(compare.CONFIG.read_text())["config"]
+        got, stat, changes = phases.door_phases(cfg, 16, 212, reset=1500)
+        self.assertIn(1500, changes)
+        self.assertEqual(len(stat), len(phases.PHASES))
+        for tries, right, passes, wrong in stat:
+            self.assertLessEqual(right, tries)
+            self.assertLessEqual(passes, tries)
+            self.assertLessEqual(wrong, tries - right)
+        self.assertGreater(stat[0][0], 0)                 # до смены агент пробовал дверь
+        self.assertIsInstance(got, bool)
 
 
 if __name__ == "__main__":

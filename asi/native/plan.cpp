@@ -57,6 +57,10 @@ struct Model {
     std::vector<Node> nodes;
     std::vector<Hyp> hyps;
     double no_data, plausible;
+    // одинаковые части разных гипотез — один узел (шаг 4.58): ритуал, склейки «И» и
+    // простые гипотезы делят «кнопка не дальше 12 шагов назад» и т. п., и значение узла
+    // в ситуации считается один раз (Memo), а не для каждой гипотезы заново
+    std::unordered_map<std::string, int> uniq;
     ~Model() {
         for (auto &n : nodes) {
             Py_XDECREF(n.x);
@@ -84,6 +88,29 @@ bool get_ll(PyObject *o, long long *v) {
 }
 
 // разбор имени гипотезы в узлы; -1 — не умею (тогда вся модель — на Python)
+// узел в модель; такой же уже есть — его номер, а ссылки нового отдаются
+int intern_node(Model &m, Node &n) {
+    bool same_ok = (!n.x || n.xint || n.x_me) && (!n.y || n.yint || n.y_me);
+    std::string key;
+    if (same_ok) {
+        long long f[] = {n.op, n.k, n.hi, n.in_test, n.k_none, n.x_me, n.y_me, n.left, n.right, n.width,
+                         n.x != nullptr, n.xint, n.xk, n.y != nullptr, n.yint, n.yk, (long long)n.kids.size()};
+        key.append((const char *)f, sizeof f);
+        key.append((const char *)n.kids.data(), n.kids.size() * sizeof(int));
+        auto it = m.uniq.find(key);
+        if (it != m.uniq.end()) {
+            Py_XDECREF(n.x);
+            Py_XDECREF(n.y);
+            n.x = n.y = nullptr;
+            return it->second;
+        }
+    }
+    m.nodes.push_back(n);
+    int i = (int)m.nodes.size() - 1;
+    if (same_ok) m.uniq.emplace(std::move(key), i);
+    return i;
+}
+
 int build(Model &m, PyObject *h) {
     Node n;
     // не смогли разобрать — отдаём уже взятые ссылки (иначе утечка)
@@ -158,8 +185,7 @@ int build(Model &m, PyObject *h) {
                 if (l < 0) return bad();
                 in.op = IN;
                 in.left = l;
-                m.nodes.push_back(in);
-                kids.push_back((int)m.nodes.size() - 1);
+                kids.push_back(intern_node(m, in));
             }
             n.op = ALL;
             n.kids = kids;
@@ -188,8 +214,7 @@ int build(Model &m, PyObject *h) {
     }
     n.xint = n.x && PyLong_Check(n.x) && get_ll(n.x, &n.xk);
     n.yint = n.y && PyLong_Check(n.y) && get_ll(n.y, &n.yk);
-    m.nodes.push_back(n);
-    return (int)m.nodes.size() - 1;
+    return intern_node(m, n);
 }
 
 // ключ словаря опыта -> код (по форме гипотезы)
@@ -235,8 +260,38 @@ long long pymod(long long a, long long b) {
     return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;
 }
 
+// значения узлов в одной ситуации: memo_begin перед каждой новой ситуацией (predict,
+// gain_of), дальше eval узла берёт готовое. Вычисление части чистое — тот же результат
+std::vector<uint32_t> memo_stamp;
+std::vector<Code> memo_val;
+uint32_t memo_gen = 0;
+
+void memo_begin(const Model &m) {
+    if (memo_stamp.size() < m.nodes.size()) {
+        memo_stamp.resize(m.nodes.size(), 0);
+        memo_val.resize(m.nodes.size());
+    }
+    if (++memo_gen == 0) {                         // счётчик обошёл круг: всё забыть
+        std::fill(memo_stamp.begin(), memo_stamp.end(), 0);
+        memo_gen = 1;
+    }
+}
+
+bool eval_node(const Model &m, int ni, const Ctx &c, Code *out);
+
 // условие гипотезы в ситуации c -> код; false — не смог (ошибка/вне рамок)
 bool eval(const Model &m, int ni, const Ctx &c, Code *out) {
+    if (memo_stamp[(size_t)ni] == memo_gen) {
+        *out = memo_val[(size_t)ni];
+        return true;
+    }
+    if (!eval_node(m, ni, c, out)) return false;
+    memo_stamp[(size_t)ni] = memo_gen;
+    memo_val[(size_t)ni] = *out;
+    return true;
+}
+
+bool eval_node(const Model &m, int ni, const Ctx &c, Code *out) {
     const Node &n = m.nodes[ni];
     long long v, a, b;
     switch (n.op) {
@@ -309,6 +364,7 @@ bool eval(const Model &m, int ni, const Ctx &c, Code *out) {
 bool predict(const Model &m, const Ctx &c, bool skip_tuples, double *p, bool *unsure) {
     size_t H = m.hyps.size();
     if (H == 0) return false;
+    memo_begin(m);
     std::vector<double> score(H);
     std::vector<long long> mm(H), nn(H);
     double best = 0;
@@ -469,6 +525,7 @@ inline void put(KV *d, long long x, long long v) {
 // взаимная информация исхода и гипотезы (как Passability.info_gain); false — вне рамок
 bool gain_of(const Model &m, const double *w, const Ctx &c, double *out) {
     double mix = 0.0, ent = 0.0;
+    memo_begin(m);
     for (size_t i = 0; i < m.hyps.size(); ++i) {
         const Hyp &h = m.hyps[i];
         Code code;
