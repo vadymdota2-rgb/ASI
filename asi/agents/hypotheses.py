@@ -15,6 +15,7 @@ from collections import defaultdict
 import numpy as np
 
 from .. import native as _nat
+from ..rust import rules as RS     # Rust-ядро: границы ритуала по всем отказам разом (шаг 4.57)
 from .memory import parts, shape
 
 DECAY = 0.98       # забывание в оценке гипотез
@@ -26,6 +27,16 @@ COUNT = 3          # счёт событий: 0, 1, 2, «3 и больше»
 WINDOWS = (2, 4, 8, 12, None)   # проверка «значение в окне (0, k]» (None — просто > 0)
 MODS = (2, 3)                   # проверка «остаток от деления на m»
 NEVER = -10**9
+
+
+def _situations(fails):
+    """Прошлые попытки [(в руках, ctx)] в Rust-ядре (шаг 4.57) или None — тогда на Python."""
+    if RS is None:
+        return None
+    try:
+        return RS.Situations(fails)
+    except (TypeError, ValueError, OverflowError):   # ключи не числа и т. п. — на Python
+        return None
 VERIFY_WINDOW = 20              # сколько попыток новичок (проверка перемены) соревнуется
 
 
@@ -94,6 +105,8 @@ class Passability:
         # bounds >= 3 (шаг 4.40): G — до трёх версий, и числа в них самые общие, что ещё
         # отделяют отказы («кнопка не дальше 7», а не «не дальше 4», как при проходах); при
         # равных потерях G идёт раньше S — агент пробует там, где версии расходятся
+        # (аудит 4.57: на 320 новых мирах bounds = 2 понял 263 против 234 — лишние версии
+        # G перетягивали опыты у верного правила; поколение 43 — bounds = 2)
         self.bounds, self.rite_gs = bounds, []
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
@@ -445,17 +458,23 @@ class Passability:
         версий нет (G — «всегда», это «ни от чего»)."""
         parts = rite[1]
         fails = [(inv, ctx) for inv, moved, ctx in self.hist if not moved]
-        miss = {i: set() for i in range(len(parts))}
-        for j, (inv, ctx) in enumerate(fails):
-            for i, (a, lo, hi) in enumerate(parts):
-                v = self._cond(a, inv, ctx)
-                if isinstance(v, str) or not lo <= v <= hi:
-                    miss[i].add(j)
+        sit = _situations(fails)
+        rows = sit.outside(list(parts)) if sit is not None else None
+        if rows is not None:                     # Rust: все отказы по каждой части разом
+            miss = {i: {j for j, b in enumerate(row) if b} for i, row in enumerate(rows)}
+        else:
+            miss = {i: set() for i in range(len(parts))}
+            for j, (inv, ctx) in enumerate(fails):
+                for i, (a, lo, hi) in enumerate(parts):
+                    v = self._cond(a, inv, ctx)
+                    if isinstance(v, str) or not lo <= v <= hi:
+                        miss[i].add(j)
         everyone = set().union(*miss.values())
         if not everyone:
             return []
         wide = self.bounds >= 3
         seen = [fails[j] for j in sorted(everyone)]
+        sit = _situations(seen) if wide else None
         out = []
         for first in [None] + ([i for i in miss if miss[i]] if wide else []):
             chosen, left = [], set(everyone)
@@ -466,22 +485,29 @@ class Passability:
                 left -= miss[i]
             g = [parts[i] for i in sorted(chosen)]
             if wide:
-                g = self._widen(g, seen, [chosen.index(i) for i in sorted(chosen)])
+                g = self._widen(g, seen, [chosen.index(i) for i in sorted(chosen)], sit)
             item = ("all", tuple(g)) if g else None
             if item is not None and item not in out:
                 out.append(item)
         out.sort(key=lambda n: len(n[1]))        # бритва Оккама: короткие первыми
         return out[:3]
 
-    def _widen(self, g, fails, order):
+    def _widen(self, g, fails, order, sit=None):
         """Самая общая граница: числа из ритуала — по проходам, а отказам противоречит и
         больший отрезок. Каждое условие (сначала менее нужные) — убрать, если отказы
         остаются вне без него; иначе расширять, пока каждый отказ противоречит хоть
         одному условию. «Не дальше 4 шагов», когда правило — 14, делает ритуал
         невыполнимым на карте: агент перестаёт пробовать и не узнает, что можно дальше."""
         vals = {}                                # (условие, отказ) -> значение, по разу
+        rows = {}                                # условие -> вне ли отрезка в каждом отказе (Rust)
 
         def bad(lit, j):
+            if sit is not None:
+                if lit not in rows:
+                    got = sit.outside([lit])
+                    rows[lit] = got[0] if got is not None else None
+                if rows[lit] is not None:
+                    return rows[lit][j]
             if (lit, j) not in vals:
                 a, lo, hi = lit
                 v = self._cond(a, *fails[j])

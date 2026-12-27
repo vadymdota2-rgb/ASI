@@ -27,6 +27,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python -m asi.native || echo "C++-ядро не собралось — агент считает на Python"
+      - run: python -m asi.rust || echo "Rust-ядро не собралось — план считает на Python (медленнее, результат тот же)"
       - run: bash bot/life_branch.sh load
       - id: day
         run: python -m asi.life day --state life.json --once-a-day

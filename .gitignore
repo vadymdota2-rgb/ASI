@@ -7,3 +7,6 @@ REVISION
 !deploy/bot.env.example
 asi/native/_plan*.so
 asi/native/tmp*.so
+asi/rust/target/
+asi/rust/_rules*.so
+asi/rust/_rules*.tmp

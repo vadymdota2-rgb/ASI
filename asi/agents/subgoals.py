@@ -26,6 +26,7 @@ from collections import deque
 import numpy as np
 
 from . import design as DS
+from ..rust import rules as RS   # Rust-ядро проверки ритуалов (шаг 4.57); None — Python
 from .grid import DIRS, EMPTY, FOOD, STAY
 
 MAX_STEPS = 4          # сколько нажатий в последовательности
@@ -109,6 +110,7 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
     nodes = [0]                                  # предел перебора: на большой карте он рос взрывом
 
     best = [None]
+    fast = [RS.compile(list(rules)) if RS is not None else None]
 
     def judge(seq, at, k):
         """seq — нажатия [(тип, клетка, шаг)]; at — где я, k — сколько шагов прошло.
@@ -123,6 +125,17 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
                 continue
             if ctx is None:
                 ctx = arrive(agent, door, seq, 0)
+            if fast[0] is not None:              # Rust: все ожидания у двери одним вызовом
+                n = max_wait + 1 if best[0] is None else min(max_wait + 1, best[0][0] - total)
+                try:
+                    w = fast[0].first(inv, ctx["last"], ctx.get("counts", {}), ctx["me"], ctx["tries"],
+                                      agent.now + total - 1, n)
+                except (TypeError, OverflowError):   # не числа — дальше на Python
+                    fast[0] = None
+                else:
+                    if w is not None:
+                        best[0] = (total + w, [c for _, c, _ in seq], p, w)
+                    continue
             for w in range(max_wait + 1):
                 if best[0] is not None and total + w >= best[0][0]:
                     break

@@ -1,0 +1,17 @@
+[package]
+name = "asi_rules"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Быстрая проверка ритуалов дверей для плана агента (asi/agents/subgoals.py)"
+
+[lib]
+name = "_rules"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+pyo3 = { version = "0.25", features = ["extension-module"] }
+
+[profile.release]
+opt-level = 3

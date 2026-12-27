@@ -1,0 +1,126 @@
+"""Шаг 4.57: Rust-ядро ритуалов (asi/rust) — бит в бит как Passability._cond на Python."""
+
+import random
+import unittest
+
+from asi.agents.hypotheses import Passability
+from asi.rust import rules as RS
+
+ME, MARKS, ITEMS = 20, [4, 6, 8, 11], [5, 7]
+
+
+def atom(rng):
+    x, y = rng.sample(MARKS, 2)
+    k = rng.randrange(12)
+    if k == 0:
+        return rng.choice(ITEMS), 1, 1
+    if k == 1:
+        p = rng.choice((8, 10, 12))
+        lo = rng.randrange(p)
+        return ("t", p), lo, rng.randrange(lo, p)
+    if k == 2:
+        return ("since", x, 16), 0, rng.randrange(1, 17)
+    if k == 3:
+        return ("try", 3), rng.randrange(3), 2
+    if k == 4:
+        return ("order", x), rng.randrange(2), 1
+    if k == 5:
+        return ("count", x, 3), rng.randrange(4), 3
+    if k == 6:
+        return ("after", x, y), rng.randrange(2), 1
+    if k == 7:
+        return ("prog", (rng.choice(("dt",)), x, rng.choice((y, "me"))), ("in", rng.choice((None, 6, 12)))), 1, 1
+    if k == 8:
+        return ("prog", ("n", x), ("mod", rng.choice((2, 3)))), rng.randrange(2), rng.randrange(1, 3)
+    if k == 9:
+        return ("in", ("since", x, 16), 0, rng.randrange(1, 10)), 1, 1
+    if k == 10:
+        return None, 0, 0
+    return ("prog", ("dt", y, x), ("in", rng.randrange(3, 15))), 0, 0
+
+
+def ctx(rng, t):
+    last = {x: t - rng.randrange(1, 40) for x in MARKS + [ME] if rng.random() < 0.8}
+    out = {"t": t, "last": last, "tries": rng.randrange(9), "me": ME}
+    if rng.random() < 0.8:
+        out["counts"] = {x: rng.randrange(5) for x in MARKS if rng.random() < 0.7}
+    return out
+
+
+@unittest.skipIf(RS is None, "Rust-ядро не собрано")
+class TestRust(unittest.TestCase):
+    def test_same_as_python(self):
+        rng = random.Random(3)
+        for _ in range(3000):
+            rules = [("all", tuple(atom(rng) for _ in range(rng.randrange(1, 6)))) for _ in range(rng.randrange(1, 4))]
+            fast = RS.compile(rules)
+            self.assertIsNotNone(fast)
+            c = ctx(rng, rng.randrange(50, 500))
+            inv = frozenset(i for i in ITEMS if rng.random() < 0.5)
+            n = rng.randrange(0, 15)
+            want = None
+            for w in range(n):
+                cw = dict(c, t=c["t"] + w)
+                if any(Passability._cond(r, inv, cw) is True for r in rules):
+                    want = w
+                    break
+            got = fast.first(inv, c["last"], c.get("counts", {}), c["me"], c["tries"], c["t"], n)
+            self.assertEqual(got, want, (rules, c, inv, n))
+
+    def test_outside_same_as_python(self):
+        """Границы ритуала: какие части вне отрезка в каких отказах — как на Python."""
+        rng = random.Random(5)
+        for _ in range(500):
+            fails = [(frozenset(i for i in ITEMS if rng.random() < 0.5), ctx(rng, rng.randrange(50, 500)))
+                     for _ in range(rng.randrange(0, 20))]
+            parts = [atom(rng) for _ in range(rng.randrange(1, 8))]
+            got = RS.Situations(fails).outside(parts)
+            want = []
+            for a, lo, hi in parts:
+                row = []
+                for inv, c in fails:
+                    v = Passability._cond(a, inv, c)
+                    row.append(isinstance(v, str) or not lo <= v <= hi)
+                want.append(row)
+            self.assertEqual(got, want)
+        self.assertIsNone(RS.Situations([]).outside([(("and", 4, 6), 0, 1)]))
+
+    def test_unknown_parts_fall_back(self):
+        self.assertIsNone(RS.compile([("all", ((("and", 4, 6), 0, 1),))]))
+        self.assertIsNone(RS.compile([("order", 4)]))
+        self.assertIsNone(RS.compile([("all", ((("t", 0), 0, 1),))]))   # деление на 0 — как в Python
+        self.assertEqual(len(RS.compile([])), 0)
+
+
+    def test_life_same_without_rust(self):
+        """Жизнь агента на уровне 15 — те же действия с Rust-ядром и без него."""
+        import json
+        from pathlib import Path
+        from unittest import mock
+
+        from asi import curriculum as C
+        from asi.agents import hypotheses as H
+        from asi.agents import subgoals as SG
+        from asi.agents.causal import CausalAgent
+
+        cfg = json.loads((Path(H.__file__).parent / "improved.json").read_text())["config"]
+
+        def life():
+            env, _ = C.world(216, 15)
+            agent, obs, acts = CausalAgent(seed=216, **cfg), env.observe(), []
+            for _ in range(1500):
+                a = agent.act(obs)
+                nobs, r, ev = env.step(a)
+                agent.learn(obs, a, r, nobs, ev)
+                acts.append(a)
+                obs = nobs
+            return acts
+
+        fast = life()
+        with mock.patch.object(SG, "RS", None), mock.patch.object(H, "RS", None):
+            slow = life()
+        self.assertEqual(fast, slow)
+
+
+if __name__ == "__main__":
+    unittest.main()

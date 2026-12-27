@@ -1,6 +1,7 @@
 """Парное сравнение двух настроек агента на одних и тех же мирах (шаг 4.56).
 
     python -m asi.compare --level 16 --seeds 360:520 general=true
+    python -m asi.compare --level 9-16 --seeds 1000:1020 split=false        # 8 уровней × 20 миров
     python -m asi.compare --level 15 --seeds 200:280 --base recent=0 recent=20
     python -m asi.compare --level 14 --seeds 200:240 --base recent=0,design=false design=true
 
@@ -49,17 +50,23 @@ def _life(job):
     agent = CausalAgent(seed=seed, **cfg)
     watch, seen = exam.grasp_watch(agent, env, STEPS)
     live(agent, env, STEPS, watch)
-    return seed, exam.grasped(seen)
+    return (level, seed), exam.grasped(seen)
 
 
-def grasp(cfg, level, seeds):
-    """{мир: понял ли} для настройки cfg на мирах seeds уровня level."""
-    jobs = [(cfg, level, s) for s in seeds]
+def grasp(cfg, worlds):
+    """{(уровень, мир): понял ли} для настройки cfg на мирах worlds = [(уровень, мир)]."""
+    jobs = [(cfg, lv, s) for lv, s in worlds]
     if (os.cpu_count() or 1) > 1:
         import multiprocessing as mp
         with mp.get_context("fork").Pool(os.cpu_count()) as pool:
             return dict(pool.map(_life, jobs))
     return dict(map(_life, jobs))
+
+
+def levels(text):
+    """«16» или «9-16» -> [уровни]."""
+    lo, _, hi = text.partition("-")
+    return list(range(int(lo), int(hi or lo) + 1))
 
 
 def _knobs(items):
@@ -68,7 +75,7 @@ def _knobs(items):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--level", type=int, required=True)
+    ap.add_argument("--level", required=True, help="уровень или a-b")
     ap.add_argument("--seeds", required=True, help="a:b")
     ap.add_argument("--base", default="", help="ручки базы: k=v,k=v")
     ap.add_argument("knobs", nargs="+", help="ручки нового варианта, k=v")
@@ -77,8 +84,13 @@ def main():
     cfg = json.loads(CONFIG.read_text())["config"]
     base = dict(cfg, **_knobs([x for x in a.base.split(",") if x]))
     new = dict(base, **_knobs(a.knobs))
-    n, b, w, win, lose, p = paired(grasp(base, a.level, range(lo, hi)), grasp(new, a.level, range(lo, hi)))
+    worlds = [(lv, s) for lv in levels(a.level) for s in range(lo, hi)]
+    old, got = grasp(base, worlds), grasp(new, worlds)
+    n, b, w, win, lose, p = paired(old, got)
     print(f"уровень {a.level}, миров {n}: база {b}, новый {w}; новый выиграл {win}, проиграл {lose}; p = {p:.3f}")
+    for lv in levels(a.level) if "-" in a.level else ():
+        one = paired({k: v for k, v in old.items() if k[0] == lv}, {k: v for k, v in got.items() if k[0] == lv})
+        print(f"  уровень {lv}: база {one[1]}, новый {one[2]}; +{one[3]} −{one[4]}")
 
 
 if __name__ == "__main__":
