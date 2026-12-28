@@ -32,25 +32,59 @@ def actions(cfg, env, steps, native):
         N.plan = keep
 
 
+_JOBS = []
+
+
+def _run(i):
+    cfg, make, steps, native = _JOBS[i]
+    return actions(cfg, make(), steps, native)
+
+
+def run_all(cases):
+    """Действия для каждого (cfg, make, steps) на C++ и на Python — параллельно по ядрам
+    (ветка на Python медленная: ритуал на 1500 шагов — минута). -> [(c++, python)]."""
+    import os
+    _JOBS[:] = [(cfg, make, steps, native) for cfg, make, steps in cases for native in (True, False)]
+    try:
+        if (os.cpu_count() or 1) > 1 and len(_JOBS) > 1:
+            import multiprocessing as mp
+            with mp.get_context("fork").Pool(min(len(_JOBS), os.cpu_count())) as pool:
+                out = pool.map(_run, range(len(_JOBS)))
+        else:
+            out = [_run(i) for i in range(len(_JOBS))]
+    finally:
+        _JOBS.clear()
+    return list(zip(out[::2], out[1::2]))
+
+
 @unittest.skipIf(plan is None, "нативное ядро не собрано")
 class TestNative(unittest.TestCase):
     def same(self, cfg, make, steps=400):
-        self.assertEqual(actions(cfg, make(), steps, True), actions(cfg, make(), steps, False))
+        self.same_all([(cfg, make, steps)])
+
+    def same_all(self, cases):
+        for (cfg, _, _), (fast, slow) in zip(cases, run_all(cases)):
+            self.assertEqual(fast, slow)
 
     def test_current_agent(self):
-        self.same(CUR, lambda: exam.world(1001)[0], 600)
-        self.same(CUR, lambda: NOVEL["кодовый замок"][0](5))
-        self.same(CUR, lambda: ENVS["сейф"][0](5))
+        self.same_all([(CUR, lambda: exam.world(1001)[0], 600),
+                       (CUR, lambda: NOVEL["кодовый замок"][0](5), 400),
+                       (CUR, lambda: ENVS["сейф"][0](5), 400)])
 
     def test_other_settings(self):
         """Ветки, которых нет у текущего агента: без грамматики, без следа и «куда
         девается предмет», оптимизм, смесь, забывание (тогда предсказание — на Python)."""
+        extras = []
         for extra in ({"grammar": False, "invent": False, "grow": False, "probe": 0.0},
                       {"trail": False, "drop": False}, {"optimism": 1.0}, {"mix": 2.0},
-                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}, {"bounds": 3}, {"subgoals": True}, {"trials": True}, {"split": True}, {"beyond": True}, {"landmarks": 4}, {"humble": True}, {"tolerant": True}, {"firstpass": True}, {"unknown": 0.3}, {"analogy": True}, {"analogy": True, "perdoor": True}, {"analogy": True, "perdoor": True, "design": True}):
+                      {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}, {"bounds": 3}, {"subgoals": True}, {"trials": True}, {"split": True}, {"beyond": True}, {"landmarks": 4}, {"humble": True}, {"tolerant": True}, {"firstpass": True}, {"unknown": 0.3}, {"analogy": True}, {"analogy": True, "perdoor": True}, {"analogy": True, "perdoor": True, "design": True},
+                      {"sfirst": False}, {"alarm": 0.0}, {"window": 20, "judge": 0}):
+            extras.append(extra)
+        got = run_all([(dict(CUR, **extra), lambda: ENVS["лаборатория"][0](4), 300) for extra in extras]
+                      + [(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)])
+        for extra, (fast, slow) in zip(extras + [{"default": True}], got):
             with self.subTest(**extra):
-                self.same(dict(CUR, **extra), lambda: ENVS["лаборатория"][0](4), 300)
-        self.same(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)
+                self.assertEqual(fast, slow)
 
     def test_binary_parts(self):
         """Части «да/нет» (шаг 4.37): C++ = Python на мире с правилом из четырёх частей,
@@ -71,17 +105,17 @@ class TestNative(unittest.TestCase):
     def test_two_riddles(self):
         """Дверь за дверью и смена правила (шаг 4.44): C++ = Python и в этих мирах."""
         from asi import curriculum
-        self.same(dict(CUR, beyond=True), lambda: curriculum.world(205, 14)[0], 1500)
-        self.same(dict(CUR), lambda: curriculum.world(206, 16)[0], 1800)
+        self.same_all([(dict(CUR, beyond=True), lambda: curriculum.world(205, 14)[0], 1500),
+                       (dict(CUR), lambda: curriculum.world(206, 16)[0], 1800)])
 
     def test_ritual(self):
         """Ритуал (шаг 4.38): C++ = Python в мире уровня 9, и ритуал правда в модели."""
         from asi import curriculum
         from asi.agents.envs import RIDDLE
         cfg = dict(CUR, ritual=True)
-        self.same(cfg, lambda: curriculum.world(109, 9)[0], 1500)
-        self.same(dict(cfg, bounds=2), lambda: curriculum.world(213, 9)[0], 1500)   # фаза в ритуале
-        self.same(dict(cfg, bounds=3), lambda: curriculum.world(103, 10)[0], 1500)  # версии G, шире
+        self.same_all([(cfg, lambda: curriculum.world(109, 9)[0], 1500),
+                       (dict(cfg, bounds=2), lambda: curriculum.world(213, 9)[0], 1500),   # фаза в ритуале
+                       (dict(cfg, bounds=3), lambda: curriculum.world(103, 10)[0], 1500)])  # версии G, шире
         a = C.CausalAgent(seed=109, **cfg)
         from asi.arena import live
         live(a, curriculum.world(109, 9)[0], 1500)
