@@ -65,7 +65,7 @@ class Passability:
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
-                 sfirst=False, alarm=0.0):
+                 sfirst=False, alarm=0.0, window=None, judge=0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -121,6 +121,13 @@ class Passability:
         # раз за разом без тревоги. В шаге 4.58 по мере «понял» тревога не помогла, по
         # знанию (asi/probe.py) смена правила — главное, что его держит (оракул: 0.71 -> 0.87)
         self.alarm, self.cusum = alarm, 0.0
+        # суд новичка (шаг 4.62): новичок учит дверь с нуля и первые попытки отвечает почти
+        # наугад, а старое знание после смены правила часто всё ещё право в «закрыто». За
+        # VERIFY_WINDOW = 20 попыток он не успевал набрать перевес — в 29 мирах из 80 уровня
+        # 16 перемену так и не приняли (знание там 0.59 против 0.88). window — сколько попыток
+        # он соревнуется; judge — перевес считается по последним judge попыткам (0 — по всем):
+        # судят, кто объясняет мир сейчас, а не долг первых попыток
+        self.window, self.judge = window or VERIFY_WINDOW, judge
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -741,12 +748,17 @@ class Passability:
         r["new"] -= np.log(max(1e-9, p_new if moved else 1 - p_new))
         r["n"] += 1
         new.learn(inv, moved, ctx)
-        if r["old"] - r["new"] >= self.verify * self.size():
+        lead = r["old"] - r["new"]
+        if self.judge:
+            d = r.setdefault("d", [])
+            d.append(np.log(max(1e-9, p_new if moved else 1 - p_new)) - np.log(max(1e-9, p_old if moved else 1 - p_old)))
+            lead = sum(d[-self.judge:])
+        if lead >= self.verify * self.size():
             self._become(new)
             self.rival = None
             self.changes += 1
             return True
-        if r["n"] >= VERIFY_WINDOW:
+        if r["n"] >= self.window:
             self.rival = None                    # ошибка прогноза, а не перемена
         return False
 

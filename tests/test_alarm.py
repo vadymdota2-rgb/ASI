@@ -1,4 +1,5 @@
-"""Шаг 4.61: тревога — накопленное лишнее удивление прогноза (CUSUM) рождает новичка."""
+"""Шаг 4.61: тревога — накопленное лишнее удивление прогноза (CUSUM) рождает новичка.
+Шаг 4.62: суд новичка — окно (window) и перевес по последним попыткам (judge)."""
 
 import unittest
 
@@ -7,9 +8,9 @@ from asi.agents.hypotheses import Passability
 KEY = 4
 
 
-def model(alarm):
+def model(alarm, **kw):
     clock = [0]
-    pt = Passability(surprise=0.001, verify=1.0, clock=lambda: clock[0], alarm=alarm)
+    pt = Passability(surprise=0.001, verify=1.0, clock=lambda: clock[0], alarm=alarm, **kw)
     pt.add_item(KEY)
 
     def attempt(inv, moved):
@@ -51,6 +52,46 @@ class TestAlarm(unittest.TestCase):
         teach(attempt)
         self.assertEqual(pt._newcomer()["model"].alarm, 0.0)
         self.assertEqual(pt.alarm, 4.0)
+
+
+class TestJudge(unittest.TestCase):
+    def fluke(self, **kw):
+        """Мир прежний, одна случайность: сколько попыток живёт новичок."""
+        clock = [0]
+        pt = Passability(surprise=0.1, verify=1.0, clock=lambda: clock[0], **kw)
+        pt.add_item(KEY)
+
+        def attempt(inv, moved):
+            clock[0] += 1
+            pt.learn(frozenset(inv), moved, {"t": clock[0], "last": {}, "tries": 0})
+        teach(attempt)
+        attempt({KEY}, False)
+        self.assertIsNotNone(pt.rival)
+        n = 0
+        while pt.rival is not None and n < 500:
+            attempt({KEY} if n % 2 else set(), bool(n % 2))
+            n += 1
+        self.assertEqual(pt.changes, 0)          # знание осталось
+        return n
+
+    def test_window(self):
+        self.assertEqual(self.fluke(), 20)
+        self.assertEqual(self.fluke(window=60), 60)
+        self.assertEqual(self.fluke(window=60, judge=10), 60)
+
+    def test_recent_lead(self):
+        """Перемена: суд по последним попыткам принимает её не позже суда по всем."""
+        when = {}
+        for judge in (0, 10):
+            pt, attempt = model(4.0, window=60, judge=judge)
+            teach(attempt)
+            for i in range(60):
+                attempt(set(), True)
+                if pt.changes:
+                    when[judge] = i
+                    break
+        self.assertIn(10, when)
+        self.assertLessEqual(when[10], when.get(0, 10**9))
 
 
 if __name__ == "__main__":

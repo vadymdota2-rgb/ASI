@@ -120,9 +120,9 @@ def main():
         one_w = {k: v for k, v in got.items() if k[0] == lv}
         one = paired(flat(one_b), flat(one_w))
         tail = ""
-        if a.know:
-            kb, kw, kwin, klose, kp = paired_know(one_b, one_w, len(KNOW_AT) - 1)
-            tail = f"; знание {kb:.3f} → {kw:.3f} (+{kwin} −{klose}, p = {kp:.2g})"
+        for i, t in enumerate(KNOW_AT if a.know else ()):
+            kb, kw, kwin, klose, kp = paired_know(one_b, one_w, i)
+            tail += f"; знание к {t}: {kb:.3f} → {kw:.3f} (+{kwin} −{klose}, p = {kp:.2g})"
         print(f"  уровень {lv}: база {one[1]}, новый {one[2]}; +{one[3]} −{one[4]}{tail}")
 
 
