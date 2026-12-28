@@ -20,9 +20,10 @@ class TestExam(unittest.TestCase):
         from asi.agents.causal import CausalAgent
         from asi.arena import live
         cfg = json.loads((Path(X.__file__).parent / "agents/improved.json").read_text())["config"]
-        _, _, food, _, _, (tries, right, passes) = X._life((cfg, 1001, False, 800))
+        _, _, food, _, _, ((tries, right, passes), know) = X._life((cfg, 1001, False, 800))
         r = live(CausalAgent(seed=1001, **cfg), X.world(1001)[0], 800)
         self.assertEqual(food, (r["early"] + r["late"]) / 2)
+        self.assertTrue(0.0 <= know <= 1.0)          # знание без поведения (шаг 4.61)
         self.assertGreater(tries, 0)
         self.assertLessEqual(right, tries)
         self.assertLessEqual(passes, tries)

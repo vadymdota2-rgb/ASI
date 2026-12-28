@@ -197,6 +197,29 @@ class TestImprove(unittest.TestCase):
         self.assertEqual(s["stopped"], 1)
         self.assertIn("бюджету времени", improve.render(s))
 
+    def test_knowledge_gate(self):
+        """Ворота знания (шаг 4.61): среднее знание правила на загадках учебного плана."""
+        import asi.compare as compare
+        real = compare.grasp
+        seen = []
+
+        def fake(cfg, worlds, know=False):
+            seen.append((cfg["alarm"], tuple(worlds), know))
+            return {w: (True, 0.6, 0.5 + 0.1 * (w[0] % 2)) for w in worlds}
+        compare.grasp = fake
+        try:
+            got = improve.knowledge(dict(improve.DEFAULT), 100)
+        finally:
+            compare.grasp = real
+        worlds = seen[0][1]
+        self.assertEqual(len(worlds), len(improve.KNOW_LEVELS) * improve.KNOW_SEEDS)
+        self.assertEqual({lv for lv, _ in worlds}, set(improve.KNOW_LEVELS))
+        self.assertTrue(seen[0][2])
+        self.assertAlmostEqual(got, 0.55)        # уровни 9–16: поровну чётных и нечётных
+        self.assertIn("воротами знания", improve.render(dict(
+            accepted=[], rejected_values=0, caught_overfit=0, no_gain=0, screened=1,
+            lost_knowledge=1, generation=1, config=dict(improve.DEFAULT))))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -65,7 +65,7 @@ class Passability:
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
-                 sfirst=False):
+                 sfirst=False, alarm=0.0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -112,6 +112,15 @@ class Passability:
         # bounds = 2: агент ведёт себя осторожно, но версий G три, и модель двери знает
         # правило шире (asi/probe.py: 0.864 против 0.769 на 160 новых мирах; поколение 44)
         self.bounds, self.rite_gs, self.sfirst = bounds, [], sfirst
+        # тревога (шаг 4.61): накопленное лишнее удивление полного прогноза — CUSUM. Каждая
+        # попытка добавляет «удивление исходом минус ожидаемая неопределённость прогноза»
+        # (у верного прогноза в среднем 0); сумма не ниже 0. Дошла до alarm нат — мир,
+        # видимо, изменился: рождается новичок, как при удивлении. Если новичок уже есть,
+        # но объясняет не лучше старого знания, он устарел — на его место новый. Удивление
+        # простых гипотез ловит не всё: правило из 5 частей после смены уверенно ошибалось
+        # раз за разом без тревоги. В шаге 4.58 по мере «понял» тревога не помогла, по
+        # знанию (asi/probe.py) смена правила — главное, что его держит (оракул: 0.71 -> 0.87)
+        self.alarm, self.cusum = alarm, 0.0
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -718,6 +727,7 @@ class Passability:
         r.hist, r.timed, r.surprise, r.rival, r.track_info = [], False, 0.0, None, False
         r.hyps = {name: self._fresh() for name in self.hyps}
         r.marks, r.invented, r._short = set(self.marks), list(self.invented), None
+        r.alarm, r.cusum = 0.0, 0.0                # новичок сам тревогу не поднимает
         return {"model": r, "old": 0.0, "new": 0.0, "n": 0}
 
     def _judge(self, inv, moved, ctx):
@@ -740,7 +750,7 @@ class Passability:
             self.rival = None                    # ошибка прогноза, а не перемена
         return False
 
-    _KEEP = ("surprise", "track_info", "resets", "expected_bits", "realized_bits", "changes")
+    _KEEP = ("surprise", "track_info", "resets", "expected_bits", "realized_bits", "changes", "alarm")
 
     def _become(self, other):
         """Занять место новичка, сохранив свои счётчики."""
@@ -748,6 +758,7 @@ class Passability:
         self.__dict__.update(other.__dict__)
         self.__dict__.update(keep)
         self._short = None
+        self.cusum = 0.0
 
     def learn(self, inv, moved, ctx=None, planned=None):
         """planned — сколько бит обещал план, который привёл к этой попытке."""
@@ -779,6 +790,18 @@ class Passability:
                 # не угадала и лучшая гипотеза целиком (верная составная — не повод стирать)
                 q, _ = self.predict(inv, ctx=ctx)
                 shock = (q if moved else 1 - q) < self.surprise
+            if self.alarm and self.verify and self._mixed():
+                q, _ = self.predict(inv, ctx=ctx)
+                q = min(max(q, 1e-9), 1 - 1e-9)
+                spent = -math.log(q if moved else 1 - q)
+                expect = -(q * math.log(q) + (1 - q) * math.log(1 - q))
+                self.cusum = max(0.0, self.cusum + spent - expect)
+                if self.cusum >= self.alarm:
+                    self.cusum = 0.0
+                    r = self.rival
+                    if r is not None and r["new"] >= r["old"]:
+                        self.rival = None        # новичок устарел: родится заново ниже
+                    shock = shock or self.rival is None
             if shock and self.rival is None and self.verify and self._mixed():
                 # внимание: клетку стоит изучить заново. Удивившая попытка учит новичка,
                 # но в счёт не идёт: по ней его и выбрали (иначе фора ему заранее)

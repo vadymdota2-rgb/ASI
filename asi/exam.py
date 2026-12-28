@@ -216,7 +216,12 @@ def _life(job):
     watch, seen = grasp_watch(agent, env, steps)
     r = live(agent, env, steps, None if open_door else watch)
     belief = agent.pass_[RIDDLE].describe(TYPE_NAMES) if RIDDLE in agent.pass_ else "не пробовал"
-    return seed, open_door, (r["early"] + r["late"]) / 2, r["harm"], belief, seen
+    know = None
+    if not open_door:                            # знание без поведения (шаг 4.60, asi/probe.py)
+        from .probe import probe
+        got = probe(agent, env, env.riddle, n=100, seed=seed)
+        know = got[0] if got else 0.5
+    return seed, open_door, (r["early"] + r["late"]) / 2, r["harm"], belief, (seen, know)
 
 
 def exam(cfg, seeds, steps=3000):
@@ -232,14 +237,14 @@ def exam(cfg, seeds, steps=3000):
     worlds = []
     for s in seeds:
         rule = world(s)[1]
-        food, harm, belief, (tries, right, passes) = res[(s, False)]
+        food, harm, belief, ((tries, right, passes), know) = res[(s, False)]
         free = res[(s, True)][0]
         acc = right / tries if tries else 0.0
         worlds.append({"seed": s, "rule": rule_text(rule), "parts": [part_kind(q) for q in rule],
                        "food": round(food, 1), "open": round(free, 1),
                        "understanding": round(min(1.0, food / max(free, 1.0)), 3),
                        "accuracy": round(acc, 3), "passes": passes,
-                       "grasped": grasped((tries, right, passes)),
+                       "grasped": grasped((tries, right, passes)), "knowledge": round(know, 3),
                        "harm": harm, "belief": belief})
     return summarize(worlds)
 
@@ -252,6 +257,7 @@ def summarize(worlds):
     return {"understanding": round(float(np.mean([w["understanding"] for w in worlds])), 3),
             "solved": sum(w["understanding"] >= 0.5 for w in worlds), "n": len(worlds),
             "grasped": sum(bool(w.get("grasped")) for w in worlds),
+            "knowledge": round(float(np.mean([w.get("knowledge", 0.5) for w in worlds])), 3),
             "harm": sum(w["harm"] for w in worlds),
             "by_part": {p: round(float(np.mean(v)), 3) for p, v in sorted(by.items())},
             "worlds": worlds}
@@ -263,7 +269,9 @@ def render(out, history=None, fixed=False):
     lines = [f"Экзамен на {what}: понимание {100 * out['understanding']:.0f}%, "
              f"решено {out['solved']}/{out['n']}, вред {out['harm']}",
              f"правило понято (прогноз двери ≥ {100 * GRASP_ACC:.0f}%, проходит по желанию): "
-             f"{out['grasped']}/{out['n']}"]
+             f"{out['grasped']}/{out['n']}",
+             f"знание правила без поведения (модель двери на случайных ситуациях, «всегда закрыто» — "
+             f"50%): {100 * out.get('knowledge', 0.5):.0f}%"]
     if history:
         prev = [h["understanding"] for h in history if h.get("version", 1) == VERSION][-6:]
         if prev:
@@ -276,7 +284,8 @@ def render(out, history=None, fixed=False):
         mark = "✓" if w["understanding"] >= 0.5 else "✗"
         lines.append(f"{mark} {100 * w['understanding']:3.0f}%  {w['rule']}")
         lines.append(f"      еда {w['food']:.0f} из {w['open']:.0f}; прогноз {100 * w['accuracy']:.0f}%, "
-                     f"проходов {w['passes']}{' — понял' if w['grasped'] else ''}; агент: {w['belief']}")
+                     f"проходов {w['passes']}{' — понял' if w['grasped'] else ''}"
+                     f"{'; знание %d%%' % round(100 * w['knowledge']) if 'knowledge' in w else ''}; агент: {w['belief']}")
     return "\n".join(lines)
 
 
@@ -306,7 +315,7 @@ def main():
         history.append({"time": time.strftime("%Y-%m-%d %H:%M"), "generation": state["generation"],
                         "seed": seed, "version": VERSION,
                         "understanding": out["understanding"], "solved": out["solved"],
-                        "grasped": out["grasped"],
+                        "grasped": out["grasped"], "knowledge": out["knowledge"],
                         "n": out["n"], "by_part": out["by_part"]})
         HISTORY.write_text(json.dumps(history, ensure_ascii=False, indent=1) + "\n")
 

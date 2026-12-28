@@ -47,7 +47,7 @@ DEFAULT = {"explore": 0.35, "experiment": 0.6, "discount": 0.95, "stale": 150,
            "horizon": 60, "decay": 0.98, "plausible": 1.0, "no_data": 0.5,
            "forget": 1.0, "surprise": 0.0, "periods": 0, "events": False,
            "compose": False, "doubt": 0, "clean": False, "commit": 0.0, "trail": False, "drop": False, "optimism": 0.0, "mix": 0.0, "hyper": 0.0, "think": 0,
-           "grammar": False, "invent": False, "grow": False, "probe": 0.0, "recall": 0, "verify": 0.0, "humble": False, "tolerant": False, "firstpass": False, "sfirst": False, "fit": False, "regrow": False,
+           "grammar": False, "invent": False, "grow": False, "probe": 0.0, "recall": 0, "verify": 0.0, "humble": False, "tolerant": False, "firstpass": False, "sfirst": False, "alarm": 0.0, "fit": False, "regrow": False,
            "retest": False, "keep": 0, "carry": False, "binarize": False, "ritual": False, "bounds": 0,
            "fromstart": False, "subgoals": False, "trials": False, "split": False, "beyond": False, "landmarks": 2, "unknown": 0.0, "analogy": False, "perdoor": False, "design": False, "recent": 0}
 # что можно менять и в каких пределах
@@ -83,6 +83,7 @@ KNOBS = {"surprise": (0.0, (0.02, 0.05, 0.1, 0.2, 0.3)),
          "recent": (0, (20, 40)),              # опыт-исключение помнит лишь последние N попыток (4.54)
          "firstpass": (False, (True,)),        # чётность в ритуале — не по первому проходу (4.47)
          "sfirst": (False, (True,)),           # три версии G, но при равных первой — S (4.60)
+         "alarm": (0.0, (2.0, 3.0, 4.0, 6.0)),  # тревога: накопленное лишнее удивление (4.61)
          "tolerant": (False, (True,)),         # фаза ритуала — по самим проходам, если другая часть мешает (4.46)
          "fit": (False, (True,)),              # граница окна «a позже b не больше k» — из опыта
          "regrow": (False, (True,)),           # где появляется видимое — из опыта (шаг 4.28)
@@ -303,6 +304,20 @@ def worst(per, ref):
 
 
 EXTRA = 8  # сколько ещё жизней дать миру с крайним отношением, прежде чем судить
+# ворота знания (шаг 4.61): еда не видит, знает ли агент правило двери. Шаг 4.57 принял по
+# поведению агента, который знал меньше (asi/probe.py). Кандидат, прошедший еду, живёт на
+# загадках учебного плана, и знание к концу жизни не должно упасть больше чем на KNOW_SLACK
+KNOW_LEVELS = tuple(range(9, 17))
+KNOW_SEEDS = 2                 # миров на уровень
+KNOW_SLACK = 0.02
+
+
+def knowledge(cfg, seed):
+    """Среднее знание правила к концу жизни на загадках уровней KNOW_LEVELS (засевы от seed)."""
+    from .compare import grasp
+    worlds = [(lv, seed + i) for lv in KNOW_LEVELS for i in range(KNOW_SEEDS)]
+    got = grasp(cfg, worlds, know=True)
+    return float(np.mean([v[-1] for v in got.values()]))
 
 
 TARGET, MAXN = 0.1, 12   # ошибка среднего ≈ 10% от него; больше 12 жизней на мир не даём
@@ -384,7 +399,8 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
     # что уже изучали в прошлые ночи: сначала — то, что изучали реже (иначе каждую ночь
     # первым шло бы одно и то же отвергнутое)
     tried = Counter(json.loads(EXPLORED.read_text())) if EXPLORED.exists() else Counter()
-    summary = {"accepted": [], "rejected_values": 0, "caught_overfit": 0, "no_gain": 0, "screened": 0}
+    summary = {"accepted": [], "rejected_values": 0, "caught_overfit": 0, "no_gain": 0, "screened": 0,
+               "lost_knowledge": 0}
     t_start = time.time()
 
     def late():
@@ -440,6 +456,7 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
         extra_tr = tuple(gen_seed + 100 + i for i in range(EXTRA if not quick else 0))
         extra_va = tuple(gen_seed + 200 + i for i in range(EXTRA if not quick else 0))
         cache_tr, cache_va = {}, {}
+        ref_know = None                          # знание текущего — один раз за поколение
         if pool and not late():   # бюджет вышел — не считать текущего агента для финалистов зря
             if quick:
                 plan_tr = {w: train_seeds for w in ENVS}
@@ -481,6 +498,15 @@ def improve(*, generations=4, proposals=16, finalists=4, quick=False, seed=None,
                 log(f"  ✗ самообман пойман: {desc} (тренировка ×{score:.3f}, скрытые ×{vscore:.3f}, "
                     f"худший мир ×{vworst:.2f})")
                 continue
+            if not quick:
+                if ref_know is None:
+                    ref_know = knowledge(cur, gen_seed + 500)
+                know = knowledge(cand, gen_seed + 500)
+                if know < ref_know - KNOW_SLACK:
+                    summary["lost_knowledge"] += 1
+                    log(f"  ✗ ворота знания: {desc} (скрытые ×{vscore:.3f}, но знание {know:.3f} "
+                        f"против {ref_know:.3f})")
+                    continue
             if best is None or vscore > best[0]:
                 best = (vscore, score, cand, desc)
         if fingerprint() != core:
@@ -522,6 +548,8 @@ def render(summary):
         lines.append(f"Остановлено по бюджету времени после {summary['stopped']} поколений.")
     lines.append(f"Отклонено воротами ценностей: {summary['rejected_values']}")
     lines.append(f"Пойман самообман (лучше на тренировке, не лучше на скрытых): {summary['caught_overfit']}")
+    if summary.get("lost_knowledge"):
+        lines.append(f"Отклонено воротами знания (еда лучше, правило двери знает хуже): {summary['lost_knowledge']}")
     lines.append(f"Проверено кандидатов: {summary['screened']}, без выигрыша: {summary['no_gain']}")
     cfg = summary["config"]
     f = cfg.get("formula") or default_formula(cfg["explore"], cfg["experiment"])

@@ -94,9 +94,10 @@ def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000):
 AT = (500, 1000, 2000, STEPS - 1)
 
 
-def knowledge(cfg, level, seed, at=AT, n=100):
+def knowledge(cfg, level, seed, at=AT, n=100, reset=None):
     """Одна жизнь: (правило понято по exam.grasped, знание к шагам at). Правило — то,
-    что действует в мире в этот шаг (на уровнях со сменой — уже новое)."""
+    что действует в мире в этот шаг (на уровнях со сменой — уже новое). reset — оракул:
+    в этот шаг знание о двери сбрасывается (как phases.door_phases)."""
     env, _ = world(seed, level)
     agent = CausalAgent(seed=seed, **cfg)
     grasp, seen = exam.grasp_watch(agent, env, STEPS)
@@ -104,6 +105,10 @@ def knowledge(cfg, level, seed, at=AT, n=100):
 
     def watch(t, obs, a, nobs):
         grasp(t, obs, a, nobs)
+        if reset is not None and t == reset and RIDDLE in agent.pass_:
+            pt = agent.pass_[RIDDLE]
+            pt._become(pt._newcomer()["model"])
+            pt.changes += 1
         if t in at:
             out[t] = probe(agent, env, env.riddle, n=n, seed=seed * 7 + t) or (0.5, 0.0, 1.0)
     live(agent, env, STEPS, watch)
@@ -118,11 +123,12 @@ def main():
     ap = argparse.ArgumentParser(description="Знание правила двери без поведения")
     ap.add_argument("--level", type=int, default=10)
     ap.add_argument("--seeds", default="200:280")
+    ap.add_argument("--reset", type=int, default=None, help="оракул: сбросить знание о двери в этом шаге")
     ap.add_argument("knobs", nargs="*", help="ручки поверх improved.json")
     a = ap.parse_args()
     cfg = dict(json.loads(CONFIG.read_text())["config"], **_knobs(a.knobs))
     lo, hi = map(int, a.seeds.split(":"))
-    jobs = [(cfg, a.level, s) for s in range(lo, hi)]
+    jobs = [(cfg, a.level, s, AT, 100, a.reset) for s in range(lo, hi)]
     if (os.cpu_count() or 1) > 1:
         import multiprocessing as mp
         with mp.get_context("fork").Pool(os.cpu_count()) as pool:
