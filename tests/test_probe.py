@@ -85,6 +85,23 @@ class TestProbe(unittest.TestCase):
         env.capacity = 1                             # руки на один предмет — снова любые
         self.assertEqual(probe.hands(env)[0], frozenset())
 
+    def test_why(self):
+        """Шаг 4.65: answer — та гипотеза, что даёт прогноз; why — причины ложных «закрыто»
+        (ответ зонда тот же); части по месту, а не по числу."""
+        agent, env, rule = _life(205, 1200)
+        pt = agent.pass_[RIDDLE]
+        for inv, _, ctx in pt.hist[-20:]:
+            name, cond, n = pt.answer(inv, ctx)
+            self.assertAlmostEqual(pt._p(pt.hyps[name], cond), pt.predict(inv, ctx=ctx)[0])
+        why = Counter()
+        self.assertEqual(probe.probe(agent, env, rule, n=50, why=why), probe.probe(agent, env, rule, n=50))
+        self.assertTrue(all(isinstance(k, str) for k in why))
+        self.assertEqual(probe._rule_marks(("within", 11, 17)), {11})
+        self.assertEqual(probe._rule_marks(("not", ("after", 17, 11))), {17, 11})
+        self.assertEqual(probe._hyp_marks(("prog", ("dt", 17, "me"), ("in", 8))), {17})
+        g, k, notes = probe.knowledge(json.loads(compare.CONFIG.read_text())["config"], 10, 205, at=(600,), n=30, why=True)
+        self.assertEqual(len(k), len(notes))
+
 
 if __name__ == "__main__":
     unittest.main()

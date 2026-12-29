@@ -14,7 +14,8 @@
 
 Руки (шаг 4.64) — только такие, какие у агента ещё могут быть: где взятый ключ остаётся
 навсегда, вопрос «а без ключа?» неотвечаем по опыту и в жизни не встретится (--any-hands —
-по-старому, с ними)."""
+по-старому, с ними). --why (шаг 4.65) — разбор: каких частей не знает и почему отвечает
+«закрыто», где дверь пустила бы."""
 
 import argparse
 import json
@@ -76,13 +77,15 @@ def situation(rng, now, marks, items, door=RIDDLE, held=frozenset(), one=False):
     return last, presses, inv
 
 
-def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, reach=True):
+def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, reach=True, why=None):
     """Сбалансированная точность модели двери на n возможных ситуациях, где дверь пустила
     бы, и n, где нет (сколько найдётся за tries·n попыток выбора). None — модели нет.
     blind — словарь {вид части: [пропущено, всего]} (шаг 4.64): ситуации, где не выполнена
     ровно одна часть правила, и сколько из них модель сочла проходимыми — какой части она
     не знает. Случайные числа и ответ — те же, что без него. reach=False — руки любые из
-    всех предметов (как до шага 4.64), и тогда в счёт идут и невозможные ситуации."""
+    всех предметов (как до шага 4.64), и тогда в счёт идут и невозможные ситуации.
+    why — Counter (шаг 4.65): почему модель сказала «закрыто», где дверь пустила бы
+    (reason)."""
     pt = agent.pass_.get(door)
     if pt is None:
         return None
@@ -110,6 +113,8 @@ def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, 
         ctx = {"t": now, "last": {**seen, **last}, "tries": agent.n[door], "me": door, "counts": dict(presses)}
         said = pt.predict(inv, ctx=ctx)[0] >= 0.5
         want[truth].append(said)
+        if why is not None and truth and not said:
+            why[reason(pt, inv, ctx, rule)] += 1
         if blind is not None and ok.count(False) == 1:
             got = blind.setdefault(exam.part_kind(rule[ok.index(False)]), [0, 0])
             got[0] += said
@@ -121,17 +126,66 @@ def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, 
     return (tpr + tnr) / 2, tpr, tnr
 
 
+def _rule_marks(q):
+    """Кнопки части правила мира (язык asi/exam.py): по месту, а не по значению — число
+    части может совпасть с номером кнопки."""
+    k = q[0]
+    if k == "not":
+        return _rule_marks(q[1])
+    if k in ("after", "gap"):
+        return {q[1], q[2]}
+    return {q[1]} if k in ("order", "within", "count", "odd") else set()
+
+
+def _hyp_marks(a):
+    """Кнопки части гипотезы агента (язык Passability._cond)."""
+    if not isinstance(a, tuple):
+        return set()
+    k = a[0]
+    if k in ("since", "count", "order"):
+        return {a[1]}
+    if k == "after":
+        return {a[1], a[2]}
+    if k == "prog":
+        e = a[1]
+        return {x for x in e[1:] if x in MARKS} if isinstance(e, tuple) else set()
+    return set()
+
+
+def reason(pt, inv, ctx, rule):
+    """Почему модель говорит «закрыто» (шаг 4.65): нет опыта в своей корзине; «закрыто
+    всегда»; ритуал — какая его часть не выполнена и есть ли её события в правиле мира
+    («лишняя» — нет: часть случайная, «уже» — есть: граница уже настоящей); иная гипотеза."""
+    name, _, n = pt.answer(inv, ctx)
+    if n == 0:
+        return "нет опыта"
+    if name is None:
+        return "«закрыто всегда»"
+    if isinstance(name, tuple) and name[0] == "all":
+        marks = set().union(*(_rule_marks(q) for q in rule))
+        for a, lo, hi in name[1]:
+            v = pt._cond(a, inv, ctx)
+            if isinstance(v, str) or not lo <= v <= hi:
+                k = a[0] if isinstance(a, tuple) else "has"
+                tie = k in ("has", "t") or bool(_hyp_marks(a) & marks)
+                return f"ритуал: {k} ({'уже' if tie else 'лишняя'})"
+        return "ритуал"
+    return f"гипотеза: {name[0] if isinstance(name, tuple) else 'has'}"
+
+
 AT = (500, 1000, 2000, STEPS - 1)
 
 
-def knowledge(cfg, level, seed, at=AT, n=100, reset=None, reach=True):
+def knowledge(cfg, level, seed, at=AT, n=100, reset=None, reach=True, why=False):
     """Одна жизнь: (правило понято по exam.grasped, знание к шагам at). Правило — то,
     что действует в мире в этот шаг (на уровнях со сменой — уже новое). reset — оракул:
-    в этот шаг знание о двери сбрасывается (как phases.door_phases). reach — как у probe."""
+    в этот шаг знание о двери сбрасывается (как phases.door_phases). reach — как у probe.
+    why — ещё и разбор (третьим): к каждому шагу at — части, которых модель не знает
+    (blind: {вид: [ответов «пустит", ситуаций]}), и причины ложных «закрыто» (reason)."""
     env, _ = world(seed, level)
     agent = CausalAgent(seed=seed, **cfg)
     grasp, seen = exam.grasp_watch(agent, env, STEPS)
-    out = {}
+    out, notes = {}, {}
 
     def watch(t, obs, a, nobs):
         grasp(t, obs, a, nobs)
@@ -140,9 +194,12 @@ def knowledge(cfg, level, seed, at=AT, n=100, reset=None, reach=True):
             pt._become(pt._newcomer()["model"])
             pt.changes += 1
         if t in at:
-            out[t] = probe(agent, env, env.riddle, n=n, seed=seed * 7 + t, reach=reach) or (0.5, 0.0, 1.0)
+            b, w = ({}, Counter()) if why else (None, None)
+            out[t] = probe(agent, env, env.riddle, n=n, seed=seed * 7 + t, reach=reach, blind=b, why=w) or (0.5, 0.0, 1.0)
+            notes[t] = (b, w)
     live(agent, env, STEPS, watch)
-    return exam.grasped(seen), [out.get(t, (0.5, 0.0, 1.0)) for t in at]
+    got = exam.grasped(seen), [out.get(t, (0.5, 0.0, 1.0)) for t in at]
+    return (*got, [notes.get(t, ({}, Counter())) for t in at]) if why else got
 
 
 def _job(job):
@@ -155,11 +212,12 @@ def main():
     ap.add_argument("--seeds", default="200:280")
     ap.add_argument("--reset", type=int, default=None, help="оракул: сбросить знание о двери в этом шаге")
     ap.add_argument("--any-hands", action="store_true", help="руки любые, и невозможные (мера до шага 4.64)")
+    ap.add_argument("--why", action="store_true", help="разбор: каких частей не знает, почему «закрыто»")
     ap.add_argument("knobs", nargs="*", help="ручки поверх improved.json")
     a = ap.parse_args()
     cfg = dict(json.loads(CONFIG.read_text())["config"], **_knobs(a.knobs))
     lo, hi = map(int, a.seeds.split(":"))
-    jobs = [(cfg, a.level, s, AT, 100, a.reset, not a.any_hands) for s in range(lo, hi)]
+    jobs = [(cfg, a.level, s, AT, 100, a.reset, not a.any_hands, a.why) for s in range(lo, hi)]
     if (os.cpu_count() or 1) > 1:
         import multiprocessing as mp
         with mp.get_context("fork").Pool(os.cpu_count()) as pool:
@@ -167,11 +225,23 @@ def main():
     else:
         res = list(map(_job, jobs))
     k = len(res)
-    print(f"уровень {a.level}, миров {k}: понял {sum(g for _, (g, _) in res)}")
+    print(f"уровень {a.level}, миров {k}: понял {sum(r[0] for _, r in res)}")
     print("знание (сбалансированная точность; доля верных «пустит» / «закрыто»):")
     for i, t in enumerate(AT):
         b, tp, tn = (sum(r[1][i][j] for _, r in res) / k for j in range(3))
         print(f"  к шагу {t}: {b:.3f}  ({tp:.2f} / {tn:.2f})")
+        if a.why:
+            blind, why = {}, Counter()
+            for _, r in res:
+                for kind, (yes, m) in r[2][i][0].items():
+                    z = blind.setdefault(kind, [0, 0])
+                    z[0] += yes
+                    z[1] += m
+                why += r[2][i][1]
+            print("    не выполнена одна часть, а модель говорит «пустит»: " + ", ".join(
+                f"{kind} {yes / m:.2f}" for kind, (yes, m) in sorted(blind.items(), key=lambda kv: -kv[1][0] / kv[1][1])))
+            total = sum(why.values()) or 1
+            print("    почему «закрыто», где пустила бы: " + ", ".join(f"{c} {v / total:.2f}" for c, v in why.most_common(6)))
 
 
 if __name__ == "__main__":

@@ -1074,6 +1074,18 @@ class Passability:
                      if not (self.clean and not self.timed and isinstance(s[1], tuple)))
         return self._p(h, cond), unsure
 
+    def answer(self, inv, ctx=None, simple=False):
+        """Какая гипотеза отвечает за прогноз predict (шаг 4.64): (имя, корзина, опыта в
+        корзине). Для разбора, почему модель так думает; сам прогноз не меняет."""
+        c = self._ctx(None, ctx)
+        scored = []
+        for name, h in self._shortlist(simple):
+            cond = self._cond(name, inv, c)
+            n = self._n(h, cond)
+            scored.append((h["loss"] + (self.no_data if n == 0 else 0), name, cond, n))
+        _, name, cond, n = min(scored, key=lambda s: s[0])
+        return name, cond, n
+
     @staticmethod
     def name_text(n, names):
         if n is None:
