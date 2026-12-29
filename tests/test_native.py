@@ -78,7 +78,7 @@ class TestNative(unittest.TestCase):
         for extra in ({"grammar": False, "invent": False, "grow": False, "probe": 0.0},
                       {"trail": False, "drop": False}, {"optimism": 1.0}, {"mix": 2.0},
                       {"forget": 0.999}, {"keep": 0}, {"keep": 16}, {"carry": True}, {"binarize": True}, {"ritual": True}, {"bounds": 2}, {"bounds": 3}, {"subgoals": True}, {"trials": True}, {"split": True}, {"beyond": True}, {"landmarks": 4}, {"humble": True}, {"tolerant": True}, {"firstpass": True}, {"unknown": 0.3}, {"analogy": True}, {"analogy": True, "perdoor": True}, {"analogy": True, "perdoor": True, "design": True},
-                      {"sfirst": False}, {"alarm": 0.0}, {"window": 20, "judge": 0}):
+                      {"sfirst": False}, {"alarm": 0.0}, {"window": 20, "judge": 0}, {"stuck": 40}):
             extras.append(extra)
         got = run_all([(dict(CUR, **extra), lambda: ENVS["лаборатория"][0](4), 300) for extra in extras]
                       + [(dict(improve.DEFAULT), lambda: ENVS["люди"][0](4), 300)])

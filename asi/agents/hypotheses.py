@@ -38,6 +38,7 @@ def _situations(fails):
     except (TypeError, ValueError, OverflowError):   # ключи не числа и т. п. — на Python
         return None
 VERIFY_WINDOW = 20              # сколько попыток новичок (проверка перемены) соревнуется
+WET = 10                        # застой (шаг 4.64): сколько раз дверь должна была пустить, чтобы знание было
 
 
 PHASE_PASSES = 8               # терпимая фаза: не меньше стольких проходов
@@ -65,7 +66,7 @@ class Passability:
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
-                 sfirst=False, alarm=0.0, window=None, judge=0):
+                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -128,6 +129,15 @@ class Passability:
         # он соревнуется; judge — перевес считается по последним judge попыткам (0 — по всем):
         # судят, кто объясняет мир сейчас, а не долг первых попыток
         self.window, self.judge = window or VERIFY_WINDOW, judge
+        # застой (шаг 4.64): дверь, что пускала, не пустила stuck попыток подряд — знание о
+        # ней устарело, учить заново (как после принятой перемены). Модель, накопившая
+        # отказы после смены, сходится к «закрыто всегда» или к ритуалу, который больше не
+        # выполняется: прогнозы её сбываются, удивления нет, новичок не рождается, а агент
+        # сотни раз идёт к двери по старому плану. Только если знание было: дверь пускала
+        # не меньше WET раз (на уровне 13 правило из 7 частей учится всю жизнь, и 40 отказов
+        # подряд там бывают после 1–9 проходов — это учёба, сброс стирал бы выученное; после
+        # настоящей смены на уровне 16 — после 10–44). dry — отказов подряд, wet — проходов
+        self.stuck, self.dry, self.wet = stuck, 0, 0
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -734,7 +744,7 @@ class Passability:
         r.hist, r.timed, r.surprise, r.rival, r.track_info = [], False, 0.0, None, False
         r.hyps = {name: self._fresh() for name in self.hyps}
         r.marks, r.invented, r._short = set(self.marks), list(self.invented), None
-        r.alarm, r.cusum = 0.0, 0.0                # новичок сам тревогу не поднимает
+        r.alarm, r.cusum, r.stuck = 0.0, 0.0, 0   # новичок сам тревогу не поднимает
         return {"model": r, "old": 0.0, "new": 0.0, "n": 0}
 
     def _judge(self, inv, moved, ctx):
@@ -762,7 +772,8 @@ class Passability:
             self.rival = None                    # ошибка прогноза, а не перемена
         return False
 
-    _KEEP = ("surprise", "track_info", "resets", "expected_bits", "realized_bits", "changes", "alarm")
+    _KEEP = ("surprise", "track_info", "resets", "expected_bits", "realized_bits", "changes", "alarm",
+             "stuck", "dry", "wet")
 
     def _become(self, other):
         """Занять место новичка, сохранив свои счётчики."""
@@ -826,6 +837,15 @@ class Passability:
                 self.hist.clear()
                 self.hyps = {name: self._fresh() for name in self.hyps}
                 self.timed = False
+        if moved:
+            self.dry, self.wet = 0, self.wet + 1
+        elif self.wet:
+            self.dry += 1
+            if self.stuck and self.dry >= self.stuck and self.wet >= WET and self.verify:
+                self._become(self._newcomer()["model"])
+                self.rival = None
+                self.changes += 1
+                self.dry = 0
         if self.rival is not None and not born and self._judge(inv, moved, ctx):
             return
         self.hist.append((inv, moved, ctx))

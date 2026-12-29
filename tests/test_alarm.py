@@ -1,5 +1,6 @@
 """Шаг 4.61: тревога — накопленное лишнее удивление прогноза (CUSUM) рождает новичка.
-Шаг 4.62: суд новичка — окно (window) и перевес по последним попыткам (judge)."""
+Шаг 4.62: суд новичка — окно (window) и перевес по последним попыткам (judge).
+Шаг 4.64: застой — дверь, что пускала, не пустила stuck раз подряд: учить её заново."""
 
 import unittest
 
@@ -92,6 +93,41 @@ class TestJudge(unittest.TestCase):
                     break
         self.assertIn(10, when)
         self.assertLessEqual(when[10], when.get(0, 10**9))
+
+
+class TestStuck(unittest.TestCase):
+    def test_relearn_after_dry_run(self):
+        """Дверь перестала пускать совсем: ошибки не уверенные (модель быстро сходится к
+        «закрыто»), тревоги нет. Без застоя знание старое навсегда, с ним — заново ровно
+        на stuck-м отказе подряд, и отсчёт идёт сначала."""
+        for stuck in (0, 40):
+            pt, attempt = model(0.0, stuck=stuck)
+            teach(attempt)
+            for i in range(100):
+                attempt({KEY}, False)
+                if stuck and i == stuck - 2:
+                    self.assertEqual(pt.changes, 0)
+                if stuck and i == stuck - 1:
+                    self.assertEqual(pt.changes, 1)
+                    self.assertEqual(len(pt.hist), 1)    # история — с этой попытки
+            self.assertEqual(pt.changes, 2 if stuck else 0)
+            self.assertEqual(pt.stuck, stuck)
+        self.assertEqual(pt._newcomer()["model"].stuck, 0)   # новичок сам не сбрасывается
+
+    def test_never_passed_is_not_stuck(self):
+        """До первого прохода отказы — поиск правила, а не устаревшее знание; и после
+        немногих проходов (WET) — тоже: правило ещё учится."""
+        from asi.agents.hypotheses import WET
+        pt, attempt = model(0.0, stuck=10)
+        for _ in range(60):
+            attempt({KEY}, False)
+        self.assertEqual((pt.changes, pt.wet), (0, 0))
+        for _ in range(WET - 1):
+            attempt({KEY}, True)
+        for _ in range(60):
+            attempt({KEY}, False)
+        self.assertEqual(pt.changes, 0)
+        self.assertEqual(pt.wet, WET - 1)
 
 
 if __name__ == "__main__":
