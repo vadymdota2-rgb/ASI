@@ -163,3 +163,38 @@ class TestWiden(unittest.TestCase):
             g = rng.sample(pool, rng.randrange(1, len(pool) + 1))
             order = rng.sample(range(len(g)), len(g))
             self.assertEqual(p._widen(list(g), fails, order), self.reference(p, list(g), fails, order))
+
+
+class TestWays(unittest.TestCase):
+    """Пути «ИЛИ» (шаг 4.67): дверь пускает, если кнопка нажата только что ИЛИ вторая
+    кнопка нажата дважды. У проходов разными путями общего нет — ритуал из всех проходов
+    пуст, отказы внутри него; модель делит проходы на два пути."""
+
+    def test_two_ways(self):
+        p = Passability(periods=16, events=True, compose=True, grammar=True, ritual=True, bounds=2, ways=True)
+        p.timed = True
+        p.marks.update({BUTTON, BUTTON2, BUTTON3})
+        seen = []
+        for i in range(8):
+            t = 100 * (i + 1)
+            seen.append((ctx(t, {BUTTON: t - 2}, {BUTTON: 1}), True))                 # путь 1
+            seen.append((ctx(t + 30, {BUTTON2: t + 22}, {BUTTON2: 2}), True))         # путь 2
+            seen.append((ctx(t + 50, {BUTTON2: t + 45}, {BUTTON2: 1}), False))        # один раз — мало
+            seen.append((ctx(t + 70, {BUTTON3: t + 66}, {BUTTON3: 1}), False))        # не та кнопка
+        for c, moved in seen:
+            p.learn(frozenset(), moved, c)
+        self.assertIsNotNone(p.way)
+        self.assertEqual(p.way[0], "any")
+        self.assertIn(p.way, p.hyps)
+        for c, moved in seen:                     # пути отделяют все отказы от всех проходов
+            self.assertEqual(p._cond(p.way, frozenset(), c), moved)
+        self.assertIn("ИЛИ", p.name_text(p.way, {BUTTON: "a", BUTTON2: "b", BUTTON3: "c"}))
+
+    def test_off_by_default(self):
+        p = door(bounds=2)
+        for i in range(6):
+            t = 100 * (i + 1)
+            p.learn(frozenset(), True, ctx(t, {BUTTON: t - 2}, {BUTTON: 1}))
+            p.learn(frozenset(), True, ctx(t + 30, {BUTTON2: t + 22}, {BUTTON2: 2}))
+            p.learn(frozenset(), False, ctx(t + 50, {BUTTON2: t + 45}, {BUTTON2: 1}))
+        self.assertIsNone(p.way)

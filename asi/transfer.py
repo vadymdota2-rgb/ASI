@@ -47,6 +47,8 @@ def remap(rule, rng):
     def one(q):
         if q[0] == "not":
             return ("not", one(q[1]))
+        if q[0] == "or":
+            return ("or", *(tuple(one(p) for p in b) for b in q[1:]))
         if q[0] == "has":
             return ("has", kk[q[1]])
         if q[0] == "phase":

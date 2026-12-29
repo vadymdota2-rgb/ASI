@@ -10,7 +10,8 @@
 остаётся. Уровень 13 — все семь видов частей сразу на карте 26×26: предел генератора
 правил. Дальше (шаг 4.44) мир растёт новыми видами законов: две загадки подряд (у второй —
 свои кнопки за первой: составная цель) и правило, которое меняется посреди дня (мир не
-стоит на месте: старое знание надо заметить и заменить).
+стоит на месте: старое знание надо заметить и заменить). Уровень 17 (шаг 4.67) — правило
+«ИЛИ»: два пути по две части, общего у них нет, каждый нужен.
 
 Мера (каждый деплой): до какого уровня дошли жизни за --days дней и сколько дней ушло на
 каждый. Растёт — агент учится быстрее или понимает сложнее; встал — виден рубеж.
@@ -53,6 +54,8 @@ LEVELS = [
     (3, FRONT, 26, True, True, 2, False),   # дверь за дверью: у второй — свои кнопки за первой
     (4, FRONT, 26, True, True, 2, False),
     (5, FRONT, 26, True, True, 1, True),    # правило меняется посреди дня (CHANGE_AT)
+    # шаг 4.67: правило «ИЛИ» — два разных пути (по 2 части у каждого), общего у них нет
+    (2, ALL, 26, True, True, 1, False, True),
 ]
 CHANGE_AT = 1500              # на каком шаге дня меняется правило (уровни со сменой)
 
@@ -69,9 +72,17 @@ def extra(level):
     return (row[5], row[6]) if len(row) > 5 else (1, False)
 
 
+def disjunctive(level):
+    """Правило уровня — «ИЛИ» двух путей (шаг 4.67): тогда частей в spec — у каждого пути."""
+    row = LEVELS[min(level, len(LEVELS)) - 1]
+    return len(row) > 7 and row[7]
+
+
 def describe(level):
     k, kinds, n, verbs, green = spec(level)
     parts = f"{k} часть" if k == 1 else f"{k} части" if k < 5 else f"{k} частей"
+    if disjunctive(level):
+        parts = f"два пути «ИЛИ» по {parts}"
     doors, change = extra(level)
     more = [x for x, on in (("рубеж: промежуток и переключатель", "gap" in kinds),
                             ("слова-события", verbs), ("зелёный ключ", green),
@@ -93,7 +104,7 @@ def feasible(rule, travel=5, tries=5):
     между ними) и момент прохода (ожидание до 12 шагов), при которых правило верно. Ключ
     всегда можно взять — он на стороне агента. Длинные правила иначе бывали бы
     противоречивыми, и «агент встал» значило бы «мир нечестный»."""
-    inv = {q[1] for q in rule if q[0] == "has"}
+    inv = {q[1] for q in exam.flat(rule) if q[0] == "has"}
     for n in range(tries + 1):
         for seq in itertools.product(exam.MARKS, repeat=n):
             last, presses = {RIDDLE: 0}, Counter()
@@ -117,7 +128,8 @@ def world(seed, level):
 
     def make(other=None):
         for _ in range(1000):
-            rule = exam.make_rule(rng, k, kinds, keys)
+            rule = exam.make_or(rng, k, kinds, keys, feasible) if disjunctive(level) else \
+                exam.make_rule(rng, k, kinds, keys)
             if feasible(rule) and rule != other:
                 return rule
         raise ValueError(f"уровень {level}: проходимого правила не нашлось")
@@ -175,7 +187,7 @@ def _supply(env, rule, door):
     (_doable) ещё по одной у двери (шаг 4.51: без этого в 6 из 40 миров уровня 15 вторая
     дверь со стороны подхода была непроходима)."""
     row, col = next((i, j) for i, r in enumerate(env.grid) for j, c in enumerate(r) if c == door)
-    hi = 4 if any(q[0] in ("within", "gap") for q in rule) else 6
+    hi = 4 if any(q[0] in ("within", "gap") for q in exam.flat(rule)) else 6
     for side in (-1, 1):
         start = (row, col + side)
         region = _region(env, start)             # порядок клеток — как всегда: от него выбор места
@@ -195,7 +207,7 @@ def _supply(env, rule, door):
             for m in sorted({m for q in rule for m in exam._marks(q)}):   # части во времени:
                 if not any(env.grid[i][j] == m and steps[(i, j)] <= hi + 1 for i, j in region):
                     put(m)                       # кнопки — у двери
-    for k in sorted({q[1] for q in rule if q[0] == "has"}):
+    for k in sorted({q[1] for q in exam.flat(rule) if q[0] == "has"}):
         if not any(k in r for r in env.grid) and k not in env.inv:
             env.place(k, 1, lambda i, j, mid=env.n // 2: 0 < j < mid)
 
@@ -211,7 +223,7 @@ def _doable(env, rule, door, start, steps, presses=4, wait=12):
     if not cells:
         return False
     far = {c: _steps(env, c) for c in cells}
-    inv = {q[1] for q in rule if q[0] == "has"}
+    inv = {q[1] for q in exam.flat(rule) if q[0] == "has"}
 
     def ok(seq):
         last, counts, t, at = {RIDDLE: 0}, Counter(), 0, None

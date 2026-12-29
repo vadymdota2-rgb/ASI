@@ -105,6 +105,8 @@ class GridEnv:
             return (self.presses if door == RIDDLE else self.presses2)[q[1]] % 2 == 1
         if kind == "not":
             return not self._holds(q[1], door)
+        if kind == "or":                         # шаг 4.67: хоть одна ветвь — все её части
+            return any(all(self._holds(p, door) for p in branch) for branch in q[1:])
         raise ValueError(q)
 
     def gate_open(self):

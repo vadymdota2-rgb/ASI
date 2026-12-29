@@ -17,7 +17,13 @@ class TestLevels(unittest.TestCase):
             k, kinds, n, _, green = C.spec(level)
             for s in range(10):
                 env, rule = C.world(100 + s, level)
-                self.assertEqual(len(rule), k)
+                if C.disjunctive(level):              # «ИЛИ» (шаг 4.67): по k частей у пути
+                    self.assertEqual(len(rule), 1)
+                    self.assertEqual([len(b) for b in rule[0][1:]], [k, k])
+                    rule = exam.flat(rule)
+                    self.assertNotIn("has", [q[0] for q in rule])
+                else:
+                    self.assertEqual(len(rule), k)
                 self.assertTrue(all(exam.part_kind(q) in kinds for q in rule))
                 self.assertEqual(env.n, n)
                 self.assertTrue(any(RIDDLE in row for row in env.grid))
@@ -42,6 +48,36 @@ class TestLevels(unittest.TestCase):
         self.assertEqual(a, b)
         with self.assertRaises(ValueError):
             exam.make_rule(random.Random(0), 4, ("order", "after", "has"))
+
+
+class TestOr(unittest.TestCase):
+    """Правило «ИЛИ» (шаг 4.67): два пути, каждый нужен."""
+
+    def test_or_rule(self):
+        from asi.agents.grid import BUTTON, BUTTON2, GridEnv
+        q = ("or", (("order", BUTTON),), (("order", BUTTON2), ("count", BUTTON2, 2)))
+        d = C._Door(10, {RIDDLE: 0, BUTTON: 5}, {BUTTON: 1}, set())
+        self.assertTrue(d._holds(q))              # первый путь
+        d = C._Door(10, {RIDDLE: 0, BUTTON2: 5}, {BUTTON2: 1}, set())
+        self.assertFalse(d._holds(q))             # второй — не до конца
+        d = C._Door(10, {RIDDLE: 0, BUTTON2: 5}, {BUTTON2: 2}, set())
+        self.assertTrue(d._holds(q))
+        self.assertFalse(d._holds(("not", q)))
+        self.assertEqual(exam._marks(q), {BUTTON, BUTTON2})
+        self.assertEqual(len(exam.flat([q])), 3)
+        self.assertIn(" ИЛИ ", exam.rule_text([q]))
+        self.assertIsNotNone(GridEnv)
+
+    def test_both_ways_needed(self):
+        for s in range(20):
+            env, rule = C.world(500 + s, 17)
+            a, b = rule[0][1:]
+            self.assertFalse(set(a) & set(b))
+            self.assertTrue(C.feasible([*a, ("not", ("or", b))]))
+            self.assertTrue(C.feasible([*b, ("not", ("or", a))]))
+            for m in exam._marks(rule[0]):        # кнопки обоих путей — на карте
+                self.assertTrue(any(m in row for row in env.grid))
+        self.assertIn("ИЛИ", C.describe(17))
 
 
 class TestNewLaws(unittest.TestCase):

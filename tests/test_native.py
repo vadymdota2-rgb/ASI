@@ -124,6 +124,28 @@ class TestNative(unittest.TestCase):
         self.assertIn(pt.rite, pt.hyps)
         self.assertIsNotNone(pt.gain_model())
 
+    def test_ways(self):
+        """Пути «ИЛИ» (шаг 4.67): C++ = Python в мире уровня 17, и гипотеза путей
+        компилируется в ядро (а не отдаёт модель Python)."""
+        from asi import curriculum
+        from asi.agents.envs import RIDDLE
+        from asi.arena import live
+        cfg = dict(CUR, ways=True)
+        self.same_all([(cfg, lambda: curriculum.world(204, 17)[0], 1500)])
+        a = C.CausalAgent(seed=204, **cfg)
+        live(a, curriculum.world(204, 17)[0], 1500)
+        pt = a.pass_[RIDDLE]
+        self.assertIsNotNone(pt.way)
+        fast = pt.fast()
+        self.assertIsNotNone(fast)
+        self.assertIsNotNone(plan.compile([(pt.way, 0.0, {})], 0.5, 1.0))
+        for dt in range(0, 30):
+            ctx = dict(a._context(RIDDLE), t=a.now + dt)
+            want = pt.predict(frozenset(), ctx=ctx)
+            got = plan.predict(fast, frozenset(), ctx["t"], ctx["tries"], ctx["last"], ctx.get("counts"),
+                               RIDDLE, 0, False)
+            self.assertEqual((got[0], bool(got[1])), (want[0], bool(want[1])))
+
     def test_predict_matches(self):
         """Предсказание двери и ожидаемые биты на C++ = Python на множестве ситуаций."""
         a = C.CausalAgent(seed=7, **CUR)

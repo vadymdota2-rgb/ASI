@@ -66,6 +66,8 @@ def events_in(h):
         return events_in(h[1])
     if h[0] == "all":
         return set().union(*(events_in(a) for a, _, _ in h[1]))
+    if h[0] == "any":
+        return set().union(*(events_in(r) for r in h[1]))
     return set()
 
 
@@ -124,7 +126,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -145,7 +147,7 @@ class CausalAgent:
                 m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                 surprise=surprise, periods=periods, events=events,
                                 compose=compose, clean=clean, grammar=grammar, invent=invent,
-                                grow=grow, recall=forms, verify=verify, humble=humble, tolerant=tolerant, firstpass=firstpass, sfirst=sfirst, alarm=alarm, window=window, judge=judge, stuck=stuck, fit=fit, binarize=binarize, ritual=ritual, bounds=bounds,
+                                grow=grow, recall=forms, verify=verify, humble=humble, tolerant=tolerant, firstpass=firstpass, sfirst=sfirst, alarm=alarm, window=window, judge=judge, stuck=stuck, ways=ways, fit=fit, binarize=binarize, ritual=ritual, bounds=bounds,
                                 context=lambda: agent._context(t))
                 m.track_info = agent._need_info or events
                 self[t] = m
@@ -317,9 +319,11 @@ class CausalAgent:
                     got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks), self.rng,
                                      design=self._design(t))
             elif self.macro_bad.get(t) != (pt.rite, tuple(pt.rite_gs)):   # по этой модели уже не вышло
-                for h in (pt.rite, *pt.rite_gs, pt.best()):
+                ways = list(pt.way[1]) if pt.way is not None else []
+                for h in (pt.rite, *pt.rite_gs, pt.best(), *ways):
                     marks |= events_in(h)
-                for rules in ([pt.rite], pt.rite_gs):   # сначала как при проходах, потом границы
+                # сначала как при проходах, потом пути «ИЛИ» (шаг 4.67), потом границы
+                for rules in ([pt.rite], ways, pt.rite_gs):
                     got = SG.plan(self, pos, inv, t, pt, self._landmarks(t, marks), self.max_wait, rules) if rules else None
                     if got is not None:
                         break

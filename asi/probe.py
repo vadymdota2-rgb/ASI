@@ -77,7 +77,7 @@ def situation(rng, now, marks, items, door=RIDDLE, held=frozenset(), one=False):
     return last, presses, inv
 
 
-def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, reach=True, why=None):
+def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, reach=True, why=None, ways=None):
     """Сбалансированная точность модели двери на n возможных ситуациях, где дверь пустила
     бы, и n, где нет (сколько найдётся за tries·n попыток выбора). None — модели нет.
     blind — словарь {вид части: [пропущено, всего]} (шаг 4.64): ситуации, где не выполнена
@@ -85,7 +85,9 @@ def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, 
     не знает. Случайные числа и ответ — те же, что без него. reach=False — руки любые из
     всех предметов (как до шага 4.64), и тогда в счёт идут и невозможные ситуации.
     why — Counter (шаг 4.65): почему модель сказала «закрыто», где дверь пустила бы
-    (reason)."""
+    (reason). ways — словарь (шаг 4.67): у правила «ИЛИ» — каким путём дверь пустила бы
+    («1», «2», «1+2») и сколько из таких ситуаций модель сочла проходимыми."""
+    branches = rule[0][1:] if len(rule) == 1 and rule[0][0] == "or" else None
     pt = agent.pass_.get(door)
     if pt is None:
         return None
@@ -115,6 +117,11 @@ def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, 
         want[truth].append(said)
         if why is not None and truth and not said:
             why[reason(pt, inv, ctx, rule)] += 1
+        if ways is not None and truth and branches:
+            key = "+".join(str(i + 1) for i, b in enumerate(branches) if all(d._holds(q, door) for q in b))
+            got = ways.setdefault(key, [0, 0])
+            got[0] += said
+            got[1] += 1
         if blind is not None and ok.count(False) == 1:
             got = blind.setdefault(exam.part_kind(rule[ok.index(False)]), [0, 0])
             got[0] += said
@@ -132,6 +139,8 @@ def _rule_marks(q):
     k = q[0]
     if k == "not":
         return _rule_marks(q[1])
+    if k == "or":
+        return set().union(*(_rule_marks(p) for b in q[1:] for p in b))
     if k in ("after", "gap"):
         return {q[1], q[2]}
     return {q[1]} if k in ("order", "within", "count", "odd") else set()
@@ -170,6 +179,8 @@ def reason(pt, inv, ctx, rule):
                 tie = k in ("has", "t") or bool(_hyp_marks(a) & marks)
                 return f"ритуал: {k} ({'уже' if tie else 'лишняя'})"
         return "ритуал"
+    if isinstance(name, tuple) and name[0] == "any":   # пути «ИЛИ» (шаг 4.67)
+        return "пути «ИЛИ»"
     return f"гипотеза: {name[0] if isinstance(name, tuple) else 'has'}"
 
 
@@ -181,7 +192,8 @@ def knowledge(cfg, level, seed, at=AT, n=100, reset=None, reach=True, why=False)
     что действует в мире в этот шаг (на уровнях со сменой — уже новое). reset — оракул:
     в этот шаг знание о двери сбрасывается (как phases.door_phases). reach — как у probe.
     why — ещё и разбор (третьим и четвёртым): к каждому шагу at — части, которых модель не знает
-    (blind: {вид: [ответов «пустит", ситуаций]}), и причины ложных «закрыто» (reason); и
+    (blind: {вид: [ответов «пустит", ситуаций]}), причины ложных «закрыто» (reason) и знание
+    путей правила «ИЛИ» (probe, ways); и
     надёжность прогнозов агента на своих попытках во второй половине жизни (Seen.bins)."""
     env, _ = world(seed, level)
     agent = CausalAgent(seed=seed, **cfg)
@@ -195,12 +207,13 @@ def knowledge(cfg, level, seed, at=AT, n=100, reset=None, reach=True, why=False)
             pt._become(pt._newcomer()["model"])
             pt.changes += 1
         if t in at:
-            b, w = ({}, Counter()) if why else (None, None)
-            out[t] = probe(agent, env, env.riddle, n=n, seed=seed * 7 + t, reach=reach, blind=b, why=w) or (0.5, 0.0, 1.0)
-            notes[t] = (b, w)
+            b, w, p = ({}, Counter(), {}) if why else (None, None, None)
+            out[t] = probe(agent, env, env.riddle, n=n, seed=seed * 7 + t, reach=reach, blind=b, why=w,
+                           ways=p) or (0.5, 0.0, 1.0)
+            notes[t] = (b, w, p)
     live(agent, env, STEPS, watch)
     got = exam.grasped(seen), [out.get(t, (0.5, 0.0, 1.0)) for t in at]
-    return (*got, [notes.get(t, ({}, Counter())) for t in at], seen.bins) if why else got
+    return (*got, [notes.get(t, ({}, Counter(), {})) for t in at], seen.bins) if why else got
 
 
 def _job(job):
@@ -243,6 +256,15 @@ def main():
                 f"{kind} {yes / m:.2f}" for kind, (yes, m) in sorted(blind.items(), key=lambda kv: -kv[1][0] / kv[1][1])))
             total = sum(why.values()) or 1
             print("    почему «закрыто», где пустила бы: " + ", ".join(f"{c} {v / total:.2f}" for c, v in why.most_common(6)))
+            ways = {}
+            for _, r in res:
+                for key, (yes, m) in r[2][i][2].items():
+                    z = ways.setdefault(key, [0, 0])
+                    z[0] += yes
+                    z[1] += m
+            if ways:                             # правило «ИЛИ» (шаг 4.67): знание каждого пути
+                print("    пустила бы путём: " + ", ".join(f"{key} — модель «пустит» {yes / m:.2f} (из {m})"
+                                                       for key, (yes, m) in sorted(ways.items())))
     if a.why:
         bins = [[sum(r[3][b][j] for _, r in res) for j in range(3)] for b in range(5)]
         print("надёжность прогноза на своих попытках (вторая половина жизни): " + "; ".join(

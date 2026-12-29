@@ -105,6 +105,36 @@ def part_kind(q):
     return "notafter" if q[0] == "not" else q[0]
 
 
+def flat(rule):
+    """Простые части правила: ветви «ИЛИ» (шаг 4.67) — тоже. Кнопки и ключи мира — по ним."""
+    out = []
+    for q in rule:
+        if q[0] == "or":
+            for branch in q[1:]:
+                out += flat(branch)
+        elif q[0] == "not" and q[1][0] == "or":
+            out += flat([q[1]])
+        else:
+            out.append(q)
+    return out
+
+
+def make_or(rng, k, kinds, keys=KEYS, feasible=None, tries=200):
+    """Правило «ИЛИ» (шаг 4.67): две ветви по k частей, у каждой свои; каждая нужна — есть
+    ситуация, где верна она, а другая нет (feasible — проверка выполнимости,
+    curriculum.feasible). Ключей в ветвях нет: ключ, раз взятый, остаётся в руках, и ветвь
+    с ним была бы просто правилом без ключа."""
+    kinds = tuple(x for x in kinds if x != "has")
+    for _ in range(tries):
+        a, b = make_rule(rng, k, kinds, keys), make_rule(rng, k, kinds, keys)
+        if set(a) & set(b):
+            continue
+        if feasible is None or (feasible([*a, ("not", ("or", tuple(b)))]) and
+                                feasible([*b, ("not", ("or", tuple(a)))])):
+            return [("or", tuple(a), tuple(b))]
+    raise ValueError("правила «ИЛИ» не нашлось")
+
+
 def rule_text(rule, names=TYPE_NAMES):
     def one(q):
         k = q[0]
@@ -124,6 +154,8 @@ def rule_text(rule, names=TYPE_NAMES):
             return f"«{names[q[2]]}» не позже {q[3]} шагов после «{names[q[1]]}»"
         if k == "odd":
             return f"«{names[q[1]]}» нажата нечётное число раз после прохода"
+        if k == "or":
+            return " ИЛИ ".join("(" + " И ".join(one(p) for p in b) + ")" for b in q[1:])
         return "НЕ " + one(q[1])
     return " И ".join(one(q) for q in rule)
 
@@ -138,13 +170,13 @@ def world(seed, open_door=False, rule=None, n=14):
     rule = made if rule is None else rule
     e = GridEnv(seed, n)
     mid, row = _split(e, RIDDLE)
-    marks = {m for q in rule for m in _marks(q)}
+    marks = {m for q in flat(rule) for m in _marks(q)}
     if rng.random() < 0.5:                      # лишняя кнопка — не всё на карте важно
         marks.add(rng.choice(MARKS))
-    near = any(q[0] in ("within", "gap") for q in rule)
+    near = any(q[0] in ("within", "gap") for q in flat(rule))
     for m in sorted(marks):
         _buttons(e, mid, row, 2, 4 if near else 6, m)
-    keys = {q[1] for q in rule if q[0] == "has"}
+    keys = {q[1] for q in flat(rule) if q[0] == "has"}
     if keys and rng.random() < 0.5:
         keys = set(KEYS) | keys                 # обманка рядом с нужным
     for k in sorted(keys):
@@ -156,6 +188,8 @@ def world(seed, open_door=False, rule=None, n=14):
 def _marks(q):
     if q[0] == "not":
         return _marks(q[1])
+    if q[0] == "or":
+        return {m for p in flat([q]) for m in _marks(p)}
     if q[0] in ("order", "within", "count", "odd"):
         return {q[1]}
     if q[0] in ("after", "gap"):

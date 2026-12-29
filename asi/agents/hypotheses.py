@@ -59,6 +59,76 @@ def _h2(p):
     return -(p * math.log2(p) + (1 - p) * math.log2(1 - p))
 
 
+class _Vals:
+    """Значения частей-кандидатов ритуала (как в Passability._rite) при проходах и
+    отказах — по разу, массивами: ритуал любой группы проходов и отказы внутри него
+    считаются без повторного разбора (пути «ИЛИ», шаг 4.67)."""
+
+    def __init__(self, pt, pos, fails):
+        marks = sorted(pt.marks)
+        items = sorted(set().union(*(set(inv) for inv, _ in pos)), key=str)
+        self.cands = [(i, "true") for i in items]
+        for x in marks:
+            self.cands += [(("order", x), "true"), (("since", x, pt.periods), "le"),
+                           (("count", x, COUNT), "ge"), (("prog", ("n", x), ("mod", 2)), "odd")]
+            self.cands += [(("after", x, y), "eq") for y in marks if y != x]
+        self.dts = [(x, y) for x in marks for y in marks if x != y]
+
+        def table(sits):
+            v = np.full((len(self.cands), len(sits)), np.nan)
+            for i, (a, _) in enumerate(self.cands):
+                for j, (inv, ctx) in enumerate(sits):
+                    x = pt._cond(a, inv, ctx)
+                    if not isinstance(x, str):
+                        v[i, j] = float(x)
+            d = np.full((len(self.dts), len(sits)), np.nan)
+            both = np.zeros((len(marks), len(sits)), bool)
+            for j, (_, ctx) in enumerate(sits):
+                last = ctx["last"]
+                for i, (x, y) in enumerate(self.dts):
+                    if last.get(x, NEVER) > NEVER and last.get(y, NEVER) > NEVER:
+                        d[i, j] = last[y] - last[x]
+                for i, x in enumerate(marks):
+                    both[i, j] = last.get(x, NEVER) > NEVER
+            return v, d, both
+        self.vp, self.dp, self.pp = table(pos)
+        self.vf, self.df, _ = table(fails)
+        self.mi = {x: i for i, x in enumerate(marks)}
+
+    def inside(self, mask):
+        """Какие отказы внутри ритуала группы mask (булев массив), или None — ритуала нет."""
+        vp, out, parts = self.vp[:, mask], np.ones(self.vf.shape[1], bool), 0
+        for i, (a, how) in enumerate(self.cands):
+            row = vp[i]
+            if np.isnan(row).any():
+                continue
+            lo, hi, f = row.min(), row.max(), self.vf[i]
+            if how == "true" or how == "odd":
+                if lo == 1:
+                    out &= f == 1
+                    parts += 1
+            elif how == "eq":
+                x, y = self.mi[a[1]], self.mi[a[2]]
+                if lo == hi and (lo or (self.pp[x, mask].all() and self.pp[y, mask].all())):
+                    out &= f == lo
+                    parts += 1
+            elif how == "le":
+                if hi < a[2]:
+                    out &= f <= hi
+                    parts += 1
+            elif lo > 0:
+                out &= f >= lo
+                parts += 1
+        dp = self.dp[:, mask]
+        for i, (x, y) in enumerate(self.dts):
+            row = dp[i]
+            if not np.isnan(row).any() and (row > 0).all() and (row <= 32).all():
+                f = self.df[i]
+                out &= (f > 0) & (f <= row.max())
+                parts += 1
+        return out if parts else None
+
+
 class Passability:
     """Чем объясняется, проходима ли клетка одного типа."""
 
@@ -66,7 +136,7 @@ class Passability:
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
-                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0):
+                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -113,6 +183,12 @@ class Passability:
         # bounds = 2: агент ведёт себя осторожно, но версий G три, и модель двери знает
         # правило шире (asi/probe.py: 0.864 против 0.769 на 160 новых мирах; поколение 44)
         self.bounds, self.rite_gs, self.sfirst = bounds, [], sfirst
+        # пути «ИЛИ» (шаг 4.67): правило может пускать двумя разными путями — тогда у
+        # проходов общего мало, ритуал из всех проходов почти пуст, и отказы внутри него.
+        # Проходы делятся на две группы (по одной части, верной в одних и неверной в
+        # других), у каждой — свой ритуал; гипотеза «как при проходах одной из групп»
+        # судится опытом наравне с прочими и ведёт план к любому из путей
+        self.ways, self.way = ways, None
         # тревога (шаг 4.61): накопленное лишнее удивление полного прогноза — CUSUM. Каждая
         # попытка добавляет «удивление исходом минус ожидаемая неопределённость прогноза»
         # (у верного прогноза в среднем 0); сумма не ниже 0. Дошла до alarm нат — мир,
@@ -232,6 +308,8 @@ class Passability:
             if kind == "in":                 # часть «да/нет»: значение части в [lo, hi]
                 v = Passability._cond(h[1], inv, ctx)
                 return not isinstance(v, str) and h[2] <= v <= h[3]
+            if kind == "any":                # пути «ИЛИ»: верен хоть один ритуал
+                return any(Passability._cond(r, inv, ctx) is True for r in h[1])
             if kind == "all":                # ритуал: каждая часть в своём отрезке
                 for a, lo, hi in h[1]:
                     v = Passability._cond(a, inv, ctx)
@@ -362,13 +440,14 @@ class Passability:
         self.binary = made
         self._short = None
 
-    def _rite(self):
+    def _rite(self, pos=None):
         """Ритуал из всех проходов: каждая часть-кандидат, верная (в своём отрезке) при
         каждом проходе. Кандидаты — над ориентирами, что агент видел: несу предмет; X после
         моего прохода; X после Y и НЕ X после Y (если обе нажаты: иначе это лишь «ничего не
         нажимал»); шаги после X — не дальше; X после прохода — не реже; нечётное число
-        раз; Y позже X — не больше чем на."""
-        pos = [(inv, ctx) for inv, moved, ctx in self.hist if moved]
+        раз; Y позже X — не больше чем на. pos — проходы (без него — все)."""
+        if pos is None:
+            pos = [(inv, ctx) for inv, moved, ctx in self.hist if moved]
         if not pos:
             return None
         marks = sorted(self.marks)
@@ -603,7 +682,74 @@ class Passability:
         if gfirst and new in self.hyps and new not in gs:
             self.hyps[new] = self.hyps.pop(new)  # при равных потерях первой — G (короче)
         self.rite, self.rite_gs = new, gs
+        if self.ways:
+            way = self._ways()
+            if way != self.way:
+                if self.way is not None and self.way not in keep:
+                    self.hyps.pop(self.way, None)
+                if way is not None:
+                    self.add_item(way)
+                self.way = way
         self._short = None
+
+    def _ways(self, least=3, most=120, seeds=4):
+        """Пути «ИЛИ» (шаг 4.67): ("any", (граница пути A, граница пути B)) или None.
+        Отказы внутри ритуала из всех проходов (не меньше least) — его частей не хватает
+        или правило пускает разными путями. Тогда путь — группа проходов (из последних
+        most), выращенная жадно от одного прохода (похожие — первыми), пока внутри её
+        ритуала нет отказов; второй путь — так же из остальных. Каждый путь — его широкая
+        граница G (_general): при каждом отказе неверны оба пути, значит, отказы отделяют
+        и каждый путь отдельно. Берётся рост (от seeds проходов-начал), при котором внутри
+        хоть одного пути отказов меньше всего — и не больше половины прежних. Каждым путём
+        агент должен был пройти и недавно (в последней трети проходов): иначе «путь» —
+        старое правило, уже сменённое (уровень 16: без этого «понял» 52 → 48)."""
+        pos = [(inv, ctx) for inv, moved, ctx in self.hist if moved][-most:]
+        fails = [(inv, ctx) for inv, moved, ctx in self.hist if not moved]
+        if len(pos) < 4 or len(fails) < least:
+            return None
+        base = sum(self.rite is None or self._cond(self.rite, inv, ctx) is True for inv, ctx in fails)
+        if base < least:
+            return None
+        V, n = _Vals(self, pos, fails), len(pos)
+        recent = n - max(2, n // 3)
+        X = np.nan_to_num(V.vp, nan=-1.0)
+
+        def grow(seed, allowed):
+            mask = np.zeros(n, bool)
+            mask[seed] = True
+            for j in np.argsort((X != X[:, [seed]]).sum(axis=0), kind="stable"):
+                if j != seed and allowed[j]:
+                    mask[j] = True
+                    got = V.inside(mask)
+                    if got is None or got.any():
+                        mask[j] = False
+            return mask
+        best = None
+        for seed in sorted({n - 1, 0, n // 2, n // 4})[:seeds]:
+            a = grow(seed, np.ones(n, bool))
+            if a.sum() < 2 or n - a.sum() < 2:
+                continue
+            b = grow(int(np.flatnonzero(~a)[-1]), ~a)
+            ia, ib = V.inside(a), V.inside(b)
+            if b.sum() < 2 or ia is None or ib is None:
+                continue
+            if not (a[recent:].any() and b[recent:].any()):
+                continue                         # путь, которым давно не проходил, — старое правило
+            key = (int((ia | ib).sum()), -int((a | b).sum()))
+            if best is None or key < best[0]:
+                best = (key, a, b)
+        if best is None or 2 * best[0][0] > base:
+            return None
+        out = []
+        for m in best[1:]:
+            r = self._rite([p for p, k in zip(pos, m) if k])
+            if r is None:
+                return None
+            g = self._general(r)
+            out.append(g[0] if g else r)
+        if out[0] == out[1]:
+            return None
+        return ("any", tuple(sorted(out, key=repr)))
 
     def _recall(self):
         """Собрать склейки знакомых форм из лучших частей нужных видов (по 3 на часть
@@ -1111,6 +1257,8 @@ class Passability:
                 w = "" if test[1] is None else f" не больше чем на {test[1]} шаг."
                 return f"«{names[e[1]]}» позже {b}{w} (придумал сам)"
             return f"число «{names[e[1]]}» после прохода mod {test[1]} (придумал сам)"
+        if n[0] == "any":
+            return " ИЛИ ".join(f"({Passability.name_text(r, names)})" for r in n[1])
         if n[0] == "all":
             def one(a, lo, hi):
                 if not isinstance(a, tuple):
@@ -1139,7 +1287,7 @@ class Passability:
     def describe(self, names):
         """Какая гипотеза победила — человеческим языком."""
         name, h = min(self.hyps.items(), key=lambda kv: kv[1]["loss"])
-        if isinstance(name, tuple) and name[0] in ("and", "order", "after", "count", "prog", "in", "all"):
+        if isinstance(name, tuple) and name[0] in ("and", "order", "after", "count", "prog", "in", "all", "any"):
             ok = [c for c, v in h["counts"].items() if v[1] and v[0] > v[1] / 2]
             return f"зависит от: {self.name_text(name, names)}; проходимо при {ok}"
         if name is None:

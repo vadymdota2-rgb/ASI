@@ -31,7 +31,7 @@ __extension__ typedef unsigned __int128 Code;
 const int MAX_WIDTH = 128 / BITS;
 const long long OFFSET = 1LL << 14;
 
-enum Op { NONE, ITEM, PHASE, SINCE, TRY, ORDER, AFTER, COUNT, PROG_DT, PROG_N, AND, IN, ALL };
+enum Op { NONE, ITEM, PHASE, SINCE, TRY, ORDER, AFTER, COUNT, PROG_DT, PROG_N, AND, IN, ALL, ANY };
 
 struct Node {
     int op = NONE;
@@ -189,6 +189,17 @@ int build(Model &m, PyObject *h) {
             }
             n.op = ALL;
             n.kids = kids;
+        } else if (streq(kind, "any") && sz == 2 && PyTuple_Check(PyTuple_GET_ITEM(h, 1))) {
+            // пути «ИЛИ» (шаг 4.67): («any», (ритуал, ...)) — верен хоть один ритуал
+            PyObject *rs = PyTuple_GET_ITEM(h, 1);
+            std::vector<int> kids;
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(rs); ++i) {
+                int l = build(m, PyTuple_GET_ITEM(rs, i));
+                if (l < 0 || m.nodes[l].op != ALL) return bad();
+                kids.push_back(l);
+            }
+            n.op = ANY;
+            n.kids = kids;
         } else if (streq(kind, "in") && sz == 4) {
             // часть «да/нет»: («in», часть, lo, hi) — значение части в [lo, hi]
             if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k) || !get_ll(PyTuple_GET_ITEM(h, 3), &n.hi)) return bad();
@@ -340,6 +351,15 @@ bool eval_node(const Model &m, int ni, const Ctx &c, Code *out) {
             Code l;
             if (!eval(m, ki, c, &l)) return false;
             ok = ok && l == (Code)(OFFSET + 2);  // код «да» = atom_code(1)
+        }
+        return atom_code(ok, out);
+    }
+    case ANY: {
+        bool ok = false;                         // все пути (без короткого замыкания, как ALL)
+        for (int ki : n.kids) {
+            Code l;
+            if (!eval(m, ki, c, &l)) return false;
+            ok = ok || l == (Code)(OFFSET + 2);
         }
         return atom_code(ok, out);
     }
