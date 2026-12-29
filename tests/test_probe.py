@@ -99,8 +99,11 @@ class TestProbe(unittest.TestCase):
         self.assertEqual(probe._rule_marks(("within", 11, 17)), {11})
         self.assertEqual(probe._rule_marks(("not", ("after", 17, 11))), {17, 11})
         self.assertEqual(probe._hyp_marks(("prog", ("dt", 17, "me"), ("in", 8))), {17})
-        g, k, notes = probe.knowledge(json.loads(compare.CONFIG.read_text())["config"], 10, 205, at=(600,), n=30, why=True)
+        g, k, notes, bins = probe.knowledge(json.loads(compare.CONFIG.read_text())["config"], 10, 205, at=(600,), n=30, why=True)
         self.assertEqual(len(k), len(notes))
+        self.assertEqual(len(bins), 5)                # надёжность прогноза (шаг 4.66)
+        self.assertGreater(sum(n for n, _, _ in bins), 0)
+        self.assertTrue(all(0 <= passed <= n and 0 <= sp <= n for n, passed, sp in bins))
 
 
 if __name__ == "__main__":

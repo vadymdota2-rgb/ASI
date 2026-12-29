@@ -167,11 +167,14 @@ GRASP_ACC, GRASP_PASSES = 0.9, 5     # «правило понято»: точн
 
 
 class Seen(list):
-    """[попыток, верных, проходов] по всем загадкам мира; doors — то же по каждой."""
+    """[попыток, верных, проходов] по всем загадкам мира; doors — то же по каждой; bins —
+    надёжность прогноза (шаг 4.66): по пяти отрезкам прогноза [попыток, проходов, сумма
+    прогнозов] — сбывается ли «70%» в 70% случаев."""
 
     def __init__(self, doors):
         super().__init__([0, 0, 0])
         self.doors = {d: [0, 0, 0] for d in doors}
+        self.bins = [[0, 0, 0.0] for _ in range(5)]
 
 
 def grasp_watch(agent, env, steps):
@@ -195,6 +198,10 @@ def grasp_watch(agent, env, steps):
             s[0] += 1
             s[1] += (p >= 0.5) == moved
             s[2] += moved
+        b = seen.bins[min(int(p * 5), 4)]
+        b[0] += 1
+        b[1] += moved
+        b[2] += p
 
     return watch, seen
 

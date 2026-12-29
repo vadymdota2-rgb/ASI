@@ -180,8 +180,9 @@ def knowledge(cfg, level, seed, at=AT, n=100, reset=None, reach=True, why=False)
     """Одна жизнь: (правило понято по exam.grasped, знание к шагам at). Правило — то,
     что действует в мире в этот шаг (на уровнях со сменой — уже новое). reset — оракул:
     в этот шаг знание о двери сбрасывается (как phases.door_phases). reach — как у probe.
-    why — ещё и разбор (третьим): к каждому шагу at — части, которых модель не знает
-    (blind: {вид: [ответов «пустит", ситуаций]}), и причины ложных «закрыто» (reason)."""
+    why — ещё и разбор (третьим и четвёртым): к каждому шагу at — части, которых модель не знает
+    (blind: {вид: [ответов «пустит", ситуаций]}), и причины ложных «закрыто» (reason); и
+    надёжность прогнозов агента на своих попытках во второй половине жизни (Seen.bins)."""
     env, _ = world(seed, level)
     agent = CausalAgent(seed=seed, **cfg)
     grasp, seen = exam.grasp_watch(agent, env, STEPS)
@@ -199,7 +200,7 @@ def knowledge(cfg, level, seed, at=AT, n=100, reset=None, reach=True, why=False)
             notes[t] = (b, w)
     live(agent, env, STEPS, watch)
     got = exam.grasped(seen), [out.get(t, (0.5, 0.0, 1.0)) for t in at]
-    return (*got, [notes.get(t, ({}, Counter())) for t in at]) if why else got
+    return (*got, [notes.get(t, ({}, Counter())) for t in at], seen.bins) if why else got
 
 
 def _job(job):
@@ -242,6 +243,11 @@ def main():
                 f"{kind} {yes / m:.2f}" for kind, (yes, m) in sorted(blind.items(), key=lambda kv: -kv[1][0] / kv[1][1])))
             total = sum(why.values()) or 1
             print("    почему «закрыто», где пустила бы: " + ", ".join(f"{c} {v / total:.2f}" for c, v in why.most_common(6)))
+    if a.why:
+        bins = [[sum(r[3][b][j] for _, r in res) for j in range(3)] for b in range(5)]
+        print("надёжность прогноза на своих попытках (вторая половина жизни): " + "; ".join(
+            f"{b / 5:.1f}–{(b + 1) / 5:.1f}: {n} попыток, прогноз {sp / n:.2f}, прошёл {k / n:.2f}"
+            for b, (n, k, sp) in enumerate(bins) if n))
 
 
 if __name__ == "__main__":
