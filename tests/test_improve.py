@@ -215,7 +215,9 @@ class TestImprove(unittest.TestCase):
         self.assertEqual(len(worlds), len(improve.KNOW_LEVELS) * improve.KNOW_SEEDS)
         self.assertEqual({lv for lv, _ in worlds}, set(improve.KNOW_LEVELS))
         self.assertTrue(seen[0][2])
-        self.assertAlmostEqual(got, 0.55)        # уровни 9–16: поровну чётных и нечётных
+        odd = sum(lv % 2 for lv in improve.KNOW_LEVELS) / len(improve.KNOW_LEVELS)
+        self.assertAlmostEqual(got, 0.5 + 0.1 * odd)     # среднее по уровням (9–17: нечётных 5 из 9)
+        self.assertIn(17, improve.KNOW_LEVELS)           # и правило «ИЛИ» (шаг 4.68)
         self.assertIn("воротами знания", improve.render(dict(
             accepted=[], rejected_values=0, caught_overfit=0, no_gain=0, screened=1,
             lost_knowledge=1, generation=1, config=dict(improve.DEFAULT))))
