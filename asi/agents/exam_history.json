@@ -78,5 +78,26 @@
    "phase": 0.786,
    "within": 0.733
   }
+ },
+ {
+  "time": "2026-12-30 11:29",
+  "generation": 48,
+  "seed": 2026123000,
+  "version": 2,
+  "understanding": 0.741,
+  "solved": 8,
+  "grasped": 8,
+  "knowledge": 0.944,
+  "n": 8,
+  "by_part": {
+   "after": 0.651,
+   "count": 0.661,
+   "gap": 0.724,
+   "has": 0.909,
+   "notafter": 0.7,
+   "odd": 0.625,
+   "order": 0.719,
+   "within": 0.651
+  }
  }
 ]
