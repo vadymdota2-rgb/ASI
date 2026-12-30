@@ -1,0 +1,55 @@
+diff --git a/asi/agents/causal.py b/asi/agents/causal.py
+index 191f839..fab11fb 100644
+--- a/asi/agents/causal.py
++++ b/asi/agents/causal.py
+@@ -130,7 +130,7 @@ class CausalAgent:
+                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
+                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
+                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
+-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, dual=False, other=0, fit=False,
++                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, trustor=False, dual=False, other=0, fit=False,
+                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
+                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
+                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
+@@ -146,7 +146,7 @@ class CausalAgent:
+         self.memory = memory
+         forms = tuple(memory.familiar(recall)) if (memory is not None and recall) else ()
+ 
+-        bold = dict(bypath=bypath, orjoin=orjoin, trust=trust, wayjudge=wayjudge)   # смелое (4.69–4.71)
++        bold = dict(bypath=bypath, orjoin=orjoin, trust=trust, wayjudge=wayjudge, trustor=trustor)   # смелое (4.69–4.71, 4.74)
+ 
+         class _Models(dict):
+             def __missing__(self, t):
+diff --git a/asi/agents/hypotheses.py b/asi/agents/hypotheses.py
+index 4e77b11..0d3b090 100644
+--- a/asi/agents/hypotheses.py
++++ b/asi/agents/hypotheses.py
+@@ -136,7 +136,7 @@ class Passability:
+                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
+                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
+                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
+-                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0):
++                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, trustor=False):
+         self.decay, self.plausible, self.no_data = decay, plausible, no_data
+         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
+         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
+@@ -193,6 +193,10 @@ class Passability:
+         # trust (шаг 4.71): счёт прогнозов каждой роли (S, G, путь, склейка-путь) до исхода —
+         # роль -> сторона («да»/«нет») -> [прошёл, всего]; переживает перестройку части
+         self.trust, self.record = trust, {}
++        # trustor (шаг 4.74): S и G — по честному счёту, только когда у двери уже есть пути
++        # «ИЛИ» или склейка-путь: у правила одним путём (и при его смене, уровень 13) счёт
++        # прошлого ритуала мешает новому
++        self.trustor = trustor
+         self.wayjudge = wayjudge   # во сколько раз строже судья новичка у двери с путями «ИЛИ»   # шаг 4.70: путь «ИЛИ» из выученной склейки
+         self.bypath = bypath   # шаг 4.69: неожиданный проход — новый путь, а не перемена мира
+         # тревога (шаг 4.61): накопленное лишнее удивление полного прогноза — CUSUM. Каждая
+@@ -1056,6 +1060,8 @@ class Passability:
+         h = self.hyps.get(n)
+         if h is None or not self.trust:
+             return
++        if self.trustor and role in ("S", "G") and self.way is None and not self.joins:
++            return
+         rec = self.record.get(role)
+         for cond, (m, k, t) in list(h["counts"].items()):
+             side = (m + 0.5) / (k + 1) >= 0.5
