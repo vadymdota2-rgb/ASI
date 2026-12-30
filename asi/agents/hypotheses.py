@@ -27,6 +27,7 @@ COUNT = 3          # счёт событий: 0, 1, 2, «3 и больше»
 WINDOWS = (2, 4, 8, 12, None)   # проверка «значение в окне (0, k]» (None — просто > 0)
 MODS = (2, 3)                   # проверка «остаток от деления на m»
 NEVER = -10**9
+TIE = 1e-9                      # «равные потери» (tievote, шаг 4.76; так же в plan.cpp)
 
 
 def _situations(fails):
@@ -94,6 +95,17 @@ class _Vals:
         self.vp, self.dp, self.pp = table(pos)
         self.vf, self.df, _ = table(fails)
         self.mi = {x: i for i, x in enumerate(marks)}
+        self.fast = None
+        if RS is not None and hasattr(RS, "Ways"):
+            # рост группы проходов — на Rust (шаг 4.76): те же таблицы, бит в бит
+            kinds = {"true": 0, "odd": 0, "eq": 1, "le": 2, "ge": 3}
+            eq = [how == "eq" for _, how in self.cands]
+            self.fast = RS.Ways(len(self.cands), len(pos), len(fails), len(self.dts),
+                                self.vp.tobytes(), self.vf.tobytes(), self.dp.tobytes(), self.df.tobytes(),
+                                self.pp.astype(np.uint8).tobytes(), [kinds[how] for _, how in self.cands],
+                                [self.mi[a[1]] if e else 0 for (a, _), e in zip(self.cands, eq)],
+                                [self.mi[a[2]] if e else 0 for (a, _), e in zip(self.cands, eq)],
+                                [float(a[2]) if how == "le" else 0.0 for a, how in self.cands])
 
     def inside(self, mask):
         """Какие отказы внутри ритуала группы mask (булев массив), или None — ритуала нет."""
@@ -136,7 +148,7 @@ class Passability:
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
-                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0):
+                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -193,6 +205,10 @@ class Passability:
         # trust (шаг 4.71): счёт прогнозов каждой роли (S, G, путь, склейка-путь) до исхода —
         # роль -> сторона («да»/«нет») -> [прошёл, всего]; переживает перестройку части
         self.trust, self.record = trust, {}
+        # tievote (шаг 4.76): гипотезы с равными потерями опыт не различил — прогноз их
+        # среднее, а не первая из них (ритуал S «как при проходах» несёт и совпадения вроде
+        # «кнопка после еды»: агент всегда ел, потом жал, — и с ними всё знание обваливалось)
+        self.tievote = tievote
         self.wayjudge = wayjudge   # во сколько раз строже судья новичка у двери с путями «ИЛИ»   # шаг 4.70: путь «ИЛИ» из выученной склейки
         self.bypath = bypath   # шаг 4.69: неожиданный проход — новый путь, а не перемена мира
         # тревога (шаг 4.61): накопленное лишнее удивление полного прогноза — CUSUM. Каждая
@@ -805,6 +821,8 @@ class Passability:
         X = np.nan_to_num(V.vp, nan=-1.0)
 
         def grow(seed, allowed):
+            if V.fast is not None:
+                return np.array(V.fast.grow(int(seed), [bool(x) for x in allowed]), bool)
             mask = np.zeros(n, bool)
             mask[seed] = True
             for j in np.argsort((X != X[:, [seed]]).sum(axis=0), kind="stable"):
@@ -1334,7 +1352,7 @@ class Passability:
             self._short = {}
         if "all" not in self._short:
             m = _nat.plan.compile([(n, h["loss"], h["counts"]) for n, h in self.hyps.items()],
-                                  self.no_data, self.plausible)
+                                  self.no_data, self.plausible, self.tievote)
             self._short["all"] = None if m is None else (m, self._weights().tobytes())
         return self._short["all"]
 
@@ -1346,7 +1364,7 @@ class Passability:
         items = self._shortlist(False)
         if "fast" not in self._short:
             self._short["fast"] = _nat.plan.compile([(n, h["loss"], h["counts"]) for n, h in items],
-                                                  self.no_data, self.plausible)
+                                                  self.no_data, self.plausible, self.tievote)
         return self._short["fast"]
 
     def predict(self, inv, when=None, ctx=None, simple=False):
@@ -1360,12 +1378,17 @@ class Passability:
             scored.append((h["loss"] + (self.no_data if n == 0 else 0), name, h, cond, n))
         best = min(s[0] for s in scored)
         _, name, h, cond, n = min(scored, key=lambda s: s[0])
+        if self.tievote:
+            tie = [self._p(s[2], s[3]) for s in scored if s[0] <= best + TIE]
+            p = sum(tie) / len(tie)
+        else:
+            p = self._p(h, cond)
         # без режима времени (например, после сброса знаний) «надо проверить» решают
         # простые гипотезы: непроверяемая «фаза» иначе держит флаг вечно — агент
         # ходит через дверь в одной и той же фазе вместо еды
         unsure = any(s[4] < 2 and s[0] - best < self.plausible for s in scored
                      if not (self.clean and not self.timed and isinstance(s[1], tuple)))
-        return self._p(h, cond), unsure
+        return p, unsure
 
     def answer(self, inv, ctx=None, simple=False):
         """Какая гипотеза отвечает за прогноз predict (шаг 4.64): (имя, корзина, опыта в

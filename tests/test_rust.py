@@ -122,5 +122,64 @@ class TestRust(unittest.TestCase):
         self.assertEqual(fast, slow)
 
 
+    def test_ways_same_as_python(self):
+        """Рост группы проходов для путей «ИЛИ» (шаг 4.76): Rust = Python на случайных
+        проходах и отказах (и с пропусками — NaN)."""
+        import numpy as np
+
+        from asi.agents import hypotheses as H
+        rng = random.Random(5)
+        p = Passability(periods=16, events=True, compose=True, grammar=True, ritual=True, bounds=2, ways=True)
+        p.marks.update(MARKS)
+        checked = 0
+        for _ in range(30):
+            sits = [(frozenset(rng.sample(ITEMS, rng.randrange(3))), ctx(rng, 100 + 10 * i)) for i in range(14)]
+            pos, fails = sits[:rng.randrange(4, 10)], sits[10:]
+            V = H._Vals(p, pos, fails)
+            self.assertIsNotNone(V.fast)
+            for seed in range(len(pos)):
+                allowed = np.array([rng.random() < 0.8 for _ in pos])
+                allowed[seed] = True
+                got = np.array(V.fast.grow(seed, [bool(x) for x in allowed]), bool)
+                mask = np.zeros(len(pos), bool)          # тот же рост на Python
+                mask[seed] = True
+                X = np.nan_to_num(V.vp, nan=-1.0)
+                for j in np.argsort((X != X[:, [seed]]).sum(axis=0), kind="stable"):
+                    if j != seed and allowed[j]:
+                        mask[j] = True
+                        r = V.inside(mask)
+                        if r is None or r.any():
+                            mask[j] = False
+                self.assertEqual(got.tolist(), mask.tolist())
+                r = V.inside(mask)
+                self.assertEqual(V.fast.any_inside(mask.tolist()), None if r is None else bool(r.any()))
+                checked += int(mask.sum() > 1)
+        self.assertGreater(checked, 10)          # и правда росли, а не стояли на seed
+
+    def test_ways_life_same_without_rust(self):
+        """Жизнь на уровне 17 (правило «ИЛИ») — те же действия с Rust-ядром путей и без него."""
+        import json
+        from pathlib import Path
+        from unittest import mock
+
+        from asi import curriculum as C
+        from asi.agents import hypotheses as H
+        from asi.agents import subgoals as SG
+        from asi.agents.causal import CausalAgent
+        from asi.arena import live
+
+        cfg = json.loads((Path(H.__file__).parent / "improved.json").read_text())["config"]
+
+        def life():
+            env, _ = C.world(204, 17)
+            agent, acts = CausalAgent(seed=204, **cfg), []
+            live(agent, env, 1500, lambda t, obs, a, nobs: acts.append(a))
+            return acts
+
+        fast = life()
+        with mock.patch.object(SG, "RS", None), mock.patch.object(H, "RS", None):
+            slow = life()
+        self.assertEqual(fast, slow)
+
 if __name__ == "__main__":
     unittest.main()

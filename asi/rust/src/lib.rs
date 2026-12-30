@@ -4,6 +4,8 @@
 //! здесь нет, делают `compile` равным None, и план считает на Python.
 
 use pyo3::prelude::*;
+
+mod ways;
 use pyo3::types::{PyDict, PyString, PyTuple};
 use std::collections::{HashMap, HashSet};
 
@@ -323,5 +325,6 @@ fn _rules(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile, m)?)?;
     m.add_class::<Rules>()?;
     m.add_class::<Situations>()?;
+    m.add_class::<ways::Ways>()?;
     Ok(())
 }

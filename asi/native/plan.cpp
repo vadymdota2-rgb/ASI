@@ -57,6 +57,7 @@ struct Model {
     std::vector<Node> nodes;
     std::vector<Hyp> hyps;
     double no_data, plausible;
+    bool tievote = false;   // шаг 4.76: равные по потерям — голосуют (среднее), а не первая
     // одинаковые части разных гипотез — один узел (шаг 4.58): ритуал, склейки «И» и
     // простые гипотезы делят «кнопка не дальше 12 шагов назад» и т. п., и значение узла
     // в ситуации считается один раз (Memo), а не для каждой гипотезы заново
@@ -380,6 +381,8 @@ bool eval_node(const Model &m, int ni, const Ctx &c, Code *out) {
     return false;
 }
 
+const double TIE = 1e-9;   // «равные потери» (как TIE в hypotheses.py)
+
 // Passability.predict(inv, ctx=c) по короткому списку: (p, unsure); false — ошибка
 bool predict(const Model &m, const Ctx &c, bool skip_tuples, double *p, bool *unsure) {
     size_t H = m.hyps.size();
@@ -413,7 +416,19 @@ bool predict(const Model &m, const Ctx &c, bool skip_tuples, double *p, bool *un
         if (skip_tuples && m.hyps[i].is_tuple) continue;
         if (nn[i] < 2 && score[i] - best < m.plausible) u = true;
     }
-    *p = ((double)mm[bi] + 0.5) / (double)(nn[bi] + 1);
+    if (m.tievote) {
+        // равные по потерям (шаг 4.76): опыт их не различил — прогноз их среднее
+        double s = 0;
+        int k = 0;
+        for (size_t i = 0; i < H; ++i)
+            if (score[i] <= best + TIE) {
+                s += ((double)mm[i] + 0.5) / (double)(nn[i] + 1);
+                ++k;
+            }
+        *p = s / k;
+    } else {
+        *p = ((double)mm[bi] + 0.5) / (double)(nn[bi] + 1);
+    }
     *unsure = u;
     return true;
 }
@@ -426,12 +441,14 @@ void free_model(PyObject *cap) {
 PyObject *py_compile(PyObject *, PyObject *args) {
     PyObject *lst;
     double no_data, plausible;
-    if (!PyArg_ParseTuple(args, "Odd", &lst, &no_data, &plausible)) return nullptr;
+    int tievote = 0;
+    if (!PyArg_ParseTuple(args, "Odd|p", &lst, &no_data, &plausible, &tievote)) return nullptr;
     PyObject *seq = PySequence_Fast(lst, "нужен список");
     if (!seq) return nullptr;
     Model *m = new Model();
     m->no_data = no_data;
     m->plausible = plausible;
+    m->tievote = tievote;
     bool ok = true;
     Py_ssize_t N = PySequence_Fast_GET_SIZE(seq);
     for (Py_ssize_t i = 0; i < N && ok; ++i) {
