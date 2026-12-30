@@ -1,0 +1,91 @@
+diff --git a/asi/agents/causal.py b/asi/agents/causal.py
+index 191f839..e4d2ad7 100644
+--- a/asi/agents/causal.py
++++ b/asi/agents/causal.py
+@@ -130,7 +130,7 @@ class CausalAgent:
+                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
+                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
+                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
+-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, dual=False, other=0, fit=False,
++                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, trustgate=0.0, dual=False, other=0, fit=False,
+                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
+                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
+                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
+@@ -146,7 +146,7 @@ class CausalAgent:
+         self.memory = memory
+         forms = tuple(memory.familiar(recall)) if (memory is not None and recall) else ()
+ 
+-        bold = dict(bypath=bypath, orjoin=orjoin, trust=trust, wayjudge=wayjudge)   # смелое (4.69–4.71)
++        bold = dict(bypath=bypath, orjoin=orjoin, trust=trust, wayjudge=wayjudge, trustgate=trustgate)   # смелое (4.69–4.71)
+ 
+         class _Models(dict):
+             def __missing__(self, t):
+diff --git a/asi/agents/hypotheses.py b/asi/agents/hypotheses.py
+index 4e77b11..07987d5 100644
+--- a/asi/agents/hypotheses.py
++++ b/asi/agents/hypotheses.py
+@@ -10,7 +10,7 @@
+ import copy
+ import itertools
+ import math
+-from collections import defaultdict
++from collections import defaultdict, deque
+ 
+ import numpy as np
+ 
+@@ -38,6 +38,7 @@ def _situations(fails):
+     except (TypeError, ValueError, OverflowError):   # ключи не числа и т. п. — на Python
+         return None
+ VERIFY_WINDOW = 20              # сколько попыток новичок (проверка перемены) соревнуется
++GATE, GATE_MIN = 8, 3                 # «прежний ритуал пускает» (шаг 4.75): последние попытки «да» S
+ WET = 10                        # застой (шаг 4.64): сколько раз дверь должна была пустить, чтобы знание было
+ 
+ 
+@@ -136,7 +137,7 @@ class Passability:
+                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
+                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
+                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
+-                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0):
++                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, trustgate=0.0):
+         self.decay, self.plausible, self.no_data = decay, plausible, no_data
+         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
+         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
+@@ -193,6 +194,11 @@ class Passability:
+         # trust (шаг 4.71): счёт прогнозов каждой роли (S, G, путь, склейка-путь) до исхода —
+         # роль -> сторона («да»/«нет») -> [прошёл, всего]; переживает перестройку части
+         self.trust, self.record = trust, {}
++        # trustgate (шаг 4.75): второй путь или перемена. Новые S и G — по честному счёту,
++        # только пока прежний ритуал пускает: из последних GATE попыток, где S ждал прохода,
++        # сбылось не меньше доли trustgate. Перестал пускать — это перемена правила, и
++        # прошлый счёт роли новому ритуалу не указ
++        self.trustgate, self.s_yes = trustgate, deque(maxlen=GATE)
+         self.wayjudge = wayjudge   # во сколько раз строже судья новичка у двери с путями «ИЛИ»   # шаг 4.70: путь «ИЛИ» из выученной склейки
+         self.bypath = bypath   # шаг 4.69: неожиданный проход — новый путь, а не перемена мира
+         # тревога (шаг 4.61): накопленное лишнее удивление полного прогноза — CUSUM. Каждая
+@@ -982,6 +988,7 @@ class Passability:
+         r = copy.copy(self)
+         r.hist, r.timed, r.surprise, r.rival, r.track_info = [], False, 0.0, None, False
+         r.record = {k: {s: list(v) for s, v in d.items()} for k, d in self.record.items()}
++        r.s_yes = deque(self.s_yes, maxlen=GATE)
+         r.hyps = {name: self._fresh() for name in self.hyps}
+         r.marks, r.invented, r._short = set(self.marks), list(self.invented), None
+         r.alarm, r.cusum, r.stuck = 0.0, 0.0, 0   # новичок сам тревогу не поднимает
+@@ -1047,6 +1054,8 @@ class Passability:
+             r = self.record.setdefault(role, {True: [0, 0], False: [0, 0]})[side]
+             r[0] += moved
+             r[1] += 1
++            if role == "S" and side:
++                self.s_yes.append(moved)
+ 
+     def _calib(self, n, role):
+         """Новая постройка (шаг 4.71): прожитое, по которому её строили, весит не больше
+@@ -1056,6 +1065,9 @@ class Passability:
+         h = self.hyps.get(n)
+         if h is None or not self.trust:
+             return
++        if (self.trustgate and role in ("S", "G") and len(self.s_yes) >= GATE_MIN
++                and sum(self.s_yes) < self.trustgate * len(self.s_yes)):
++            return
+         rec = self.record.get(role)
+         for cond, (m, k, t) in list(h["counts"].items()):
+             side = (m + 0.5) / (k + 1) >= 0.5
