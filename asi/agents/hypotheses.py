@@ -136,7 +136,7 @@ class Passability:
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
-                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False):
+                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
@@ -189,6 +189,12 @@ class Passability:
         # других), у каждой — свой ритуал; гипотеза «как при проходах одной из групп»
         # судится опытом наравне с прочими и ведёт план к любому из путей
         self.ways, self.way = ways, None
+        self.orjoin, self.joins, self.way_s = orjoin, [], {}
+        # trust (шаг 4.71): счёт прогнозов каждой роли (S, G, путь, склейка-путь) до исхода —
+        # роль -> сторона («да»/«нет») -> [прошёл, всего]; переживает перестройку части
+        self.trust, self.record = trust, {}
+        self.wayjudge = wayjudge   # во сколько раз строже судья новичка у двери с путями «ИЛИ»   # шаг 4.70: путь «ИЛИ» из выученной склейки
+        self.bypath = bypath   # шаг 4.69: неожиданный проход — новый путь, а не перемена мира
         # тревога (шаг 4.61): накопленное лишнее удивление полного прогноза — CUSUM. Каждая
         # попытка добавляет «удивление исходом минус ожидаемая неопределённость прогноза»
         # (у верного прогноза в среднем 0); сумма не ниже 0. Дошла до alarm нат — мир,
@@ -671,6 +677,7 @@ class Passability:
         удачу. Честные потери по ходу проверены: уровень 9 — 19 из 40 миров против 27"""
         new = self._rite()
         gs = self._general(new) if self.bounds >= 2 and new else []
+        old_items = set(self.hyps)
         keep = {new, *gs}
         for old in (self.rite, *self.rite_gs):   # прежние границы, если их больше нет
             if old is not None and old not in keep:
@@ -681,16 +688,99 @@ class Passability:
                 self.add_item(item)
         if gfirst and new in self.hyps and new not in gs:
             self.hyps[new] = self.hyps.pop(new)  # при равных потерях первой — G (короче)
+        if self.trust:                           # заново построенные — по честному счёту роли
+            for item in gs:
+                if item not in old_items:
+                    self._calib(item, "G")
+            if new is not None and new not in old_items:
+                self._calib(new, "S")
         self.rite, self.rite_gs = new, gs
         if self.ways:
             way = self._ways()
+            if (way is None and self.bypath and self.way is not None
+                    and not self._stale(self.way)):
+                way = self.way                   # путь устаревает от отказов им, а не от забвения
             if way != self.way:
                 if self.way is not None and self.way not in keep:
                     self.hyps.pop(self.way, None)
-                if way is not None:
+                if way is not None and way not in self.hyps:
                     self.add_item(way)
+                    self._calib(way, "way")
                 self.way = way
+            if self.orjoin:
+                self._join()
         self._short = None
+
+    def _as_rite(self, name):
+        """Склейка как ритуал ("all", части) или None. Части «да/нет» — как есть; числовые
+        (фаза, шаги после X, счёт) — отрезком, в котором они были при проходах, где верны
+        остальные части. Части «ИЛИ» — мимо: склейка «X И пути» значит, что X — сам путь,
+        приклеенный не тем союзом."""
+        out, nums = [], []
+        for p in parts(name):
+            k = p[0] if isinstance(p, tuple) else None
+            if k == "any":
+                continue
+            if k == "in":
+                out.append((p[1], p[2], p[3]))
+            elif k == "all":
+                out.extend(p[1])
+            elif k in ("order", "after") or not isinstance(p, tuple):
+                out.append((p, 1, 1))
+            elif k in ("t", "since", "count", "try"):
+                nums.append(p)
+            else:
+                return None
+        if nums:
+            rite = ("all", tuple(out))
+            pos = [(i, c) for i, m, c in self.hist if m and (not out or self._cond(rite, i, c) is True)]
+            for p in nums:
+                vs = [self._cond(p, i, c) for i, c in pos]
+                vs = [v for v in vs if not isinstance(v, str)]
+                if not vs:
+                    return None
+                out.append((p, int(min(vs)), int(max(vs))))
+        return ("all", tuple(sorted(set(out), key=repr))) if out else None
+
+    def _join(self):
+        """Путь из выученного (шаг 4.70): лучшие orjoin гипотез, что не пути, как ритуал —
+        вместо каждого пути по очереди. Склейка «И» может выучить путь целиком, а соединить
+        его с путями тем же «И» (правило «X И (A ИЛИ B)» требует X всегда, и каждый проход
+        путём A — ошибка); здесь X встаёт рядом с путём: «X ИЛИ B», «X ИЛИ A». Судит опыт."""
+        made = []
+        if self.way is not None:
+            top = sorted((h["loss"], i, n) for i, (n, h) in enumerate(self.hyps.items())
+                         if n != self.way and n not in self.joins and n != self.rite and n not in self.rite_gs)
+            for _, _, n in top[:self.orjoin]:
+                r = self._as_rite(n)
+                if r is None:
+                    continue
+                for b in self.way[1]:
+                    item = ("any", tuple(sorted((r, b), key=repr)))
+                    if r != b and item != self.way and item not in made:
+                        made.append(item)
+        for old in self.joins:
+            if old not in made and old != self.way:
+                self.hyps.pop(old, None)
+        for item in made:
+            if item not in self.hyps:
+                self.add_item(item)
+                self._calib(item, "join")
+        self.joins = made
+
+    def _apart(self, inv, ctx):
+        """Проход другим путём (шаг 4.69): ритуал прежних проходов вместе с ним пустил бы
+        и там, где дверь уже отказала. Иначе ритуал был лишь узок (правило «И» из многих
+        частей), и неожиданный проход — ошибка модели, о которой тревога должна знать."""
+        pos = [(i, c) for i, m, c in self.hist if m]
+        if not pos or not self.timed:
+            return False
+        rite = self._rite(pos + [(inv, ctx)])
+        return rite is not None and any(self._cond(rite, i, c) is True for i, m, c in self.hist if not m)
+
+    def _stale(self, way):
+        """Путь «ИЛИ» опровергнут (шаг 4.69): отказ там, где он обещал проход."""
+        return any(self._cond(way, inv, ctx) is True for inv, moved, ctx in self.hist if not moved)
 
     def _ways(self, least=3, most=120, seeds=4):
         """Пути «ИЛИ» (шаг 4.67): ("any", (граница пути A, граница пути B)) или None.
@@ -747,6 +837,7 @@ class Passability:
                 return None
             g = self._general(r)
             out.append(g[0] if g else r)
+            self.way_s[out[-1]] = r              # узкая граница пути — для опыта на его краю
         if out[0] == out[1]:
             return None
         return ("any", tuple(sorted(out, key=repr)))
@@ -789,7 +880,9 @@ class Passability:
         atoms = sorted((h["loss"], i, n) for i, (n, h) in enumerate(self.hyps.items())
                        if n is not None and n not in have
                        and not (isinstance(n, tuple) and n[0] in ("and", "try")))
-        pool = [n for _, _, n in atoms if kind(n) != "t"][:top]
+        # пути «ИЛИ» — не часть «И» (шаг 4.70, orjoin): «X И (A ИЛИ B)» требует X и на пути,
+        # которому X не нужен; X встаёт рядом с путями в _join
+        pool = [n for _, _, n in atoms if kind(n) != "t" and not (self.orjoin and kind(n) == "any")][:top]
         pool += [n for _, _, n in atoms if kind(n) == "t"][:1]
         lim = self.hyps[best]["loss"] - 1.0
         found = []
@@ -888,18 +981,22 @@ class Passability:
         """Та же модель с чистого листа (как после сброса) и счёт потерь против старой."""
         r = copy.copy(self)
         r.hist, r.timed, r.surprise, r.rival, r.track_info = [], False, 0.0, None, False
+        r.record = {k: {s: list(v) for s, v in d.items()} for k, d in self.record.items()}
         r.hyps = {name: self._fresh() for name in self.hyps}
         r.marks, r.invented, r._short = set(self.marks), list(self.invented), None
         r.alarm, r.cusum, r.stuck = 0.0, 0.0, 0   # новичок сам тревогу не поднимает
         return {"model": r, "old": 0.0, "new": 0.0, "n": 0}
 
-    def _judge(self, inv, moved, ctx):
+    def _judge(self, inv, moved, ctx, fresh=False):
         """Попытка при живом новичке: обе модели предсказывают её, новичок учится.
         True — новичок победил и занял место (эта попытка уже учтена в нём)."""
         r = self.rival
         new = r["model"]
         p_old = self.predict(inv, ctx=ctx)[0]
         p_new = new.predict(inv, ctx=ctx)[0]
+        if fresh:
+            new.learn(inv, moved, ctx)           # новый путь — не довод против прежней модели
+            return False
         r["old"] -= np.log(max(1e-9, p_old if moved else 1 - p_old))
         r["new"] -= np.log(max(1e-9, p_new if moved else 1 - p_new))
         r["n"] += 1
@@ -909,7 +1006,7 @@ class Passability:
             d = r.setdefault("d", [])
             d.append(np.log(max(1e-9, p_new if moved else 1 - p_new)) - np.log(max(1e-9, p_old if moved else 1 - p_old)))
             lead = sum(d[-self.judge:])
-        if lead >= self.verify * self.size():
+        if lead >= self.verify * self.size() * (self.wayjudge if (self.way is not None or self.joins) else 1.0):
             self._become(new)
             self.rival = None
             self.changes += 1
@@ -929,8 +1026,51 @@ class Passability:
         self._short = None
         self.cusum = 0.0
 
-    def learn(self, inv, moved, ctx=None, planned=None):
-        """planned — сколько бит обещал план, который привёл к этой попытке."""
+    def _roles(self):
+        """Части, построенные по прожитому, и их роли."""
+        out = []
+        if self.rite is not None:
+            out.append(("S", self.rite))
+        out += [("G", g) for g in self.rite_gs]
+        if self.way is not None:
+            out.append(("way", self.way))
+        out += [("join", j) for j in self.joins]
+        return out
+
+    def _note(self, inv, moved, ctx):
+        """Записать в счёт ролей, что каждая предсказала до исхода этой попытки."""
+        for role, n in self._roles():
+            h = self.hyps.get(n)
+            if h is None:
+                continue
+            side = self._p(h, self._cond(n, inv, ctx), ctx["t"]) >= 0.5
+            r = self.record.setdefault(role, {True: [0, 0], False: [0, 0]})[side]
+            r[0] += moved
+            r[1] += 1
+
+    def _calib(self, n, role):
+        """Новая постройка (шаг 4.71): прожитое, по которому её строили, весит не больше
+        trust попыток на корзину (оно совпадает с ней по построению), а честный счёт её
+        роли — до trust попыток той стороны, куда корзина смотрит. Целые числа — их
+        читает и C++."""
+        h = self.hyps.get(n)
+        if h is None or not self.trust:
+            return
+        rec = self.record.get(role)
+        for cond, (m, k, t) in list(h["counts"].items()):
+            side = (m + 0.5) / (k + 1) >= 0.5
+            if k > self.trust:
+                m, k = int(round(m * self.trust / k)), self.trust
+            if rec is not None:
+                pm, pk = rec[side]
+                if pk > self.trust:
+                    pm, pk = int(round(pm * self.trust / pk)), self.trust
+                m, k = m + pm, k + pk
+            h["counts"][cond] = [m, k, t]
+
+    def learn(self, inv, moved, ctx=None, planned=None, trial=False):
+        """planned — сколько бит обещал план, который привёл к этой попытке; trial — попытка
+        из опыта «по-другому» (шаг 4.69)."""
         self._short = None
         ctx = self._ctx(ctx=ctx)
         ctx = dict(ctx, last=dict(ctx["last"]))
@@ -948,8 +1088,15 @@ class Passability:
             got = float(np.sum(w1 * np.log2(np.maximum(w1, 1e-12) / np.maximum(w0, 1e-12))))
             self.expected_bits = 0.9 * self.expected_bits + exp_bits
             self.realized_bits = 0.9 * self.realized_bits + max(0.0, got)
+        if self.trust and not trial:
+            self._note(inv, moved, ctx)
         born = False
-        if self.surprise:
+        # bypath (шаг 4.69): дверь пустила там, где модель ждала отказа, — у правила «ИЛИ»
+        # это другой путь, а не перемена мира: тревогу и удивление будит только отказ
+        # там, где путь известен. Перемену правила выдают отказы прежним путём
+        fresh = (self.bypath and moved and self.predict(inv, ctx=ctx)[0] < 0.5
+                 and (trial or self.way is not None or self._apart(inv, ctx)))
+        if self.surprise and not fresh:
             # судят простые гипотезы: почти верная составная («порядок», «И») иначе
             # стирала бы знания раз за разом (в кнопке — 109 сбросов за жизнь)
             p, _ = self.predict(inv, ctx=ctx, simple=self.compose)
@@ -992,7 +1139,7 @@ class Passability:
                 self.rival = None
                 self.changes += 1
                 self.dry = 0
-        if self.rival is not None and not born and self._judge(inv, moved, ctx):
+        if self.rival is not None and not born and self._judge(inv, moved, ctx, fresh):
             return
         self.hist.append((inv, moved, ctx))
         if len(self.hist) > 400:

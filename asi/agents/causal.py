@@ -33,6 +33,7 @@ from .. import native as _nat
 from .constitution import Constitution
 from .formula import FEATURES, default_formula, evaluate_formula, formula_text
 from .grid import DIRS, FOOD, STAY
+from .dual import Dual
 from .hypotheses import COUNT, DECAY, MODS, NEVER, NO_DATA, PLAUSIBLE, WINDOWS, Passability, _h2
 from .revisit import Revisit
 from . import design as DS
@@ -45,6 +46,9 @@ __all__ = ["CausalAgent", "Passability", "FEATURES", "default_formula", "evaluat
 
 SUBGOAL_HUNGER = 80  # план через подцели — если не ел столько шагов
 SUBGOAL_EVERY = 25   # и не чаще, чем раз в столько (поиск не дешёвый)
+OTHER_EVERY = 100    # опыт «по-другому» (шаг 4.69): не чаще раза в столько шагов
+OTHER_PASSES = 5     # только у двери, что пускала не меньше стольких раз (по ритуалу)
+OTHER_AGE = 1500     # и в первые столько шагов после её первого прохода
 KEEP_SURE = 0.8     # беречь дверь, только если прогнозы у неё сбываются так часто (скользящая доля)
 
 
@@ -126,7 +130,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, dual=False, other=0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -142,13 +146,18 @@ class CausalAgent:
         self.memory = memory
         forms = tuple(memory.familiar(recall)) if (memory is not None and recall) else ()
 
+        bold = dict(bypath=bypath, orjoin=orjoin, trust=trust, wayjudge=wayjudge)   # смелое (4.69–4.71)
+
         class _Models(dict):
             def __missing__(self, t):
-                m = Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
-                                surprise=surprise, periods=periods, events=events,
-                                compose=compose, clean=clean, grammar=grammar, invent=invent,
-                                grow=grow, recall=forms, verify=verify, humble=humble, tolerant=tolerant, firstpass=firstpass, sfirst=sfirst, alarm=alarm, window=window, judge=judge, stuck=stuck, ways=ways, fit=fit, binarize=binarize, ritual=ritual, bounds=bounds,
-                                context=lambda: agent._context(t))
+                def make(**extra):
+                    return Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
+                                       surprise=surprise, periods=periods, events=events,
+                                       compose=compose, clean=clean, grammar=grammar, invent=invent,
+                                       grow=grow, recall=forms, verify=verify, humble=humble, tolerant=tolerant, firstpass=firstpass, sfirst=sfirst, alarm=alarm, window=window, judge=judge, stuck=stuck, ways=ways, fit=fit, binarize=binarize, ritual=ritual, bounds=bounds,
+                                       context=lambda: agent._context(t), **extra)
+                # dual (шаги 4.72–4.73): смелое — в теории; план — по привычке, вера — лучшей по ходу
+                m = Dual(make(), make(**bold)) if dual else make(**bold)
                 m.track_info = agent._need_info or events
                 self[t] = m
                 return m
@@ -230,6 +239,9 @@ class CausalAgent:
         self.exhausted = {}
         # split (шаг 4.43): план по модели исчерпан — опыт, где версии правила расходятся
         self.split = split
+        # other (шаг 4.69): опыты «по-другому» — сколько на дверь; first_pass — когда пустила впервые
+        self.other, self.other_n, self.other_next, self.first_pass = other, Counter(), 0, {}
+        self.edge_n = Counter()   # опыты на краю пути «ИЛИ» (шаг 4.70)
         # beyond (шаг 4.44): из дверей — та, за которой еда или неизведанное, а не ближняя
         self.beyond = beyond
         self.landmarks = landmarks             # сколько клеток типа на карте — ещё ориентир
@@ -302,7 +314,7 @@ class CausalAgent:
         # сытым — только опыты у дверей-аналогий, что ещё ни разу не пустили
         only = {t for t in self.analog if True not in self.outcomes[t]} if fed else None
         if fed and not only:
-            return None
+            return self._other(pos, inv) if self.other else None
         self.macro_next = self.now + SUBGOAL_EVERY
         near = SG.Paths(self.map, self.paths).reach(pos)
         if not fed and any(self.map.get(p) == FOOD for p in near):
@@ -349,6 +361,62 @@ class CausalAgent:
             self.macro = None
         return a
 
+    def _other(self, pos, inv):
+        """Опыт «по-другому» (шаг 4.69): сытый агент у двери, которую умеет открывать
+        (ритуал — не меньше OTHER_PASSES проходов), а второго пути у неё не нашёл, —
+        идёт к ней так, чтобы не выполнить ни ритуал, ни его границы: вдруг дверь пускает и
+        иначе. Не чаще раза в OTHER_EVERY шагов, не больше other опытов на дверь и только
+        в первые OTHER_AGE шагов после её первого прохода (позже — дорого: опыт отнимает
+        попытки у дела, а узнанное поздно мало кому служит)."""
+        if self.now < self.other_next:
+            return None
+        self.other_next = self.now + OTHER_EVERY
+        for t, pt in self.pass_.items():
+            pt = getattr(pt, "theory", pt)       # опыты ведёт теория (шаг 4.72)
+            if pt.way is not None and pt.timed and self._allowed(t) and self.edge_n[t] < self.other:
+                for b in pt.way[1]:
+                    s = pt.way_s.get(b)
+                    if s is None or s == b:
+                        continue
+                    got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks), self.rng,
+                                     avoid=[s], want=b)
+                    if got is None:
+                        continue
+                    self.edge_n[t] += 1
+                    got.update(inv=inv, until=self.now + 2 * got["len"] + 10 + got.get("tries", 1), type=t,
+                               key=None, other=True)
+                    self.macro = got
+                    a = SG.act(self, pos, got)
+                    if a is None:
+                        self.macro = None
+                    return a
+            if (not pt.timed or pt.rite is None or pt.way is not None or not self._allowed(t)
+                    or self.now - self.first_pass.get(t, self.now) > OTHER_AGE
+                    or self.other_n[t] >= self.other or sum(m for _, m, _ in pt.hist) < OTHER_PASSES):
+                continue
+            got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks), self.rng,
+                             avoid=[pt.rite, *pt.rite_gs])
+            if got is None:
+                continue
+            self.other_n[t] += 1
+            got.update(inv=inv, until=self.now + 2 * got["len"] + 10 + got.get("tries", 1), type=t, key=None,
+                       other=True)
+            self.macro = got
+            a = SG.act(self, pos, got)
+            if a is None:
+                self.macro = None
+            return a
+        return None
+
+    @staticmethod
+    def _plan_predict(pt, inv):
+        """(вероятность, не уверен) для плана: у двери с двумя моделями — привычка с вето
+        теории (шаг 4.73), иначе — модель двери."""
+        if not isinstance(pt, Dual):
+            return pt.predict(inv)
+        p, unsure = pt.habit.predict(inv)
+        return pt.plan_p(p, inv), unsure
+
     def _design(self, door):
         """Язык правил-кандидатов для опыта-исключения у двери-аналогии (шаг 4.52): вид и
         масштаб из ритуалов других понятых дверей этой жизни, и сколько последних попыток
@@ -376,6 +444,16 @@ class CausalAgent:
     # -- жизнь
 
     def _timed_view(self, pt, t, inv, d, dist_s, ev, suspect, came=None):
+        """Как _timed_view0; у двери с двумя моделями (шаг 4.73) — по привычке, а если
+        агент верит теории — вероятность не больше, чем ждёт она в той же ситуации."""
+        if not isinstance(pt, Dual):
+            return self._timed_view0(pt, t, inv, d, dist_s, ev, suspect, came)
+        mode, cost, pm, *rest = self._timed_view0(pt.habit, t, inv, d, dist_s, ev, suspect, came)
+        if pt.trusted:
+            pm = pt.plan_p(pm, inv, self._timed_ctx(t, d, dist_s, ev, came, cost, mode))
+        return (mode, cost, pm, *rest)
+
+    def _timed_view0(self, pt, t, inv, d, dist_s, ev, suspect, came=None):
         """Как выглядит клетка с правилом во времени, если прийти к ней через d−1 ход:
         (ждать/толкать, сколько, вероятность пройти, стоит ли проверить, биты, ценность знания)."""
         fast = None if (self.mix or self.optimism) else pt.fast()
@@ -623,7 +701,7 @@ class CausalAgent:
                 pt, ig = self.pass_[t], 0.0
                 if self._need_info:
                     ig = pt.info_gain(inv) * pt.efficiency() + self._cell_bits(t, inv)
-                return (*pt.predict(inv), ig)
+                return (*self._plan_predict(pt, inv), ig)
 
             def tview(t, inv, ds, ev, came):
                 mode, *rest = self._timed_view(self.pass_[t], t, inv, ds + 1, ds, ev, suspect, came)
@@ -635,6 +713,8 @@ class CausalAgent:
                 if t in suspect or self.mix or self.optimism:
                     return None
                 pt = self.pass_[t]
+                if getattr(pt, "trusted", False):
+                    return None                  # вето теории (шаг 4.73) — через tview
                 fast = pt.fast()
                 allm = pt.gain_model() if fast is not None else None
                 if allm is None:
@@ -711,7 +791,7 @@ class CausalAgent:
                                 # о гипотезах (спор между ними) + о самом типе клетки: один опыт
                                 # над n прежними даёт ≈ ½·log2(1 + 1/(n+1)) бит о его вероятностях
                                 ig = pt.info_gain(inv) * pt.efficiency() + self._cell_bits(t, inv)
-                            cache[(t, inv)] = (*pt.predict(inv), ig)
+                            cache[(t, inv)] = (*self._plan_predict(pt, inv), ig)
                         pm, unsure, ig = cache[(t, inv)]
                     if t not in per_t:
                         nt = self.n[t]
@@ -821,7 +901,10 @@ class CausalAgent:
             self.gain[t][i] += 1
         for i in inv - ninv:
             self.lose[t][i] += 1
+        if moved and t not in self.first_pass:
+            self.first_pass[t] = self.now
         m = self.macro
+        trial = m is not None and m.get("done") and m["type"] == t and m.get("other", False)
         if m is not None and m.get("done") and m["type"] == t:
             if moved:                            # прошёл: дальше — к еде обычным планом
                 self.macro_next = self.now + SUBGOAL_HUNGER
@@ -837,7 +920,7 @@ class CausalAgent:
         if self.keep:                            # сбылся ли прогноз (до учёбы на этой попытке)
             self.hits[t] = 0.9 * self.hits[t] + 0.1 * ((pt.predict(inv, ctx=ctx)[0] >= 0.5) == moved)
         resets, changes = pt.resets, pt.changes
-        pt.learn(inv, moved, ctx, planned=self.promise.pop(t, None))
+        pt.learn(inv, moved, ctx, planned=self.promise.pop(t, None), trial=trial)
         self.revisit.attempt(t, inv, moved, self.now, pt.changes - changes)
         if pt.resets != resets:
             # удивление стёрло знание: мир, видимо, изменился — новизна клетки как у новой
@@ -864,7 +947,9 @@ class CausalAgent:
             pt = self.pass_[t]
             pt.go_timed()
             self.analog.add(t)
-            if pt.hist:                          # попытка, что была до режима времени, — её ориентиры
+            if isinstance(pt, Dual):             # попытка, что была до режима времени, — её ориентиры
+                pt.notice_last(self._rare() if self.perdoor else None)
+            elif pt.hist:
                 if self.perdoor:                 # загадок теперь две — ориентиров больше
                     pt.hist[-1][2]["rare"] = self._rare()
                 pt.notice(pt.hist[-1][2])

@@ -233,7 +233,7 @@ def features(pt, marks, inv, ctx, periods):
     return tuple(out)
 
 
-def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=False, design=None):
+def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=False, design=None, avoid=None, want=None):
     """Опыт до первого прохода (шаг 4.42): правило двери ещё ничем не подсказано. Из draws
     случайных серий нажатий (каждая кнопка 0–2 раза, в случайном порядке) — та, после
     которой попытка дальше всего от всех неудачных (по features): пробовать то, чего ещё
@@ -243,7 +243,11 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
     design (шаг 4.52, asi/agents/design.py): (виды частей, окна, сколько последних попыток
     помнить) — прежде всего серия с наибольшей вероятностью открыть дверь по
     правилам-кандидатам, которые не исключены недавними неудачами и проходами; новизна —
-    при равенстве."""
+    при равенстве. avoid (шаг 4.68, опыт «по-другому»): правила, которые агент уже знает
+    (ритуал и его границы), — серия, после которой не верно ни одно из них, и новизна — от
+    всех прошлых попыток, и проходов тоже: искать второй путь, а не повторять первый. want
+    (шаг 4.70, опыт на границе пути): правило, которое должно быть верно у двери, — вместе
+    с avoid это край пути: широкая граница «да», узкая «нет»."""
     mp = agent.map
     d = Paths(mp, getattr(agent, "paths", None))
     cells = landmarks(mp, d, pos, marks)
@@ -253,7 +257,8 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
         return None
     periods = pt.periods
     found = []                                   # (ключ, план, ситуации попыток) — для design
-    fails = [features(pt, marks, i, c, periods) for i, moved, c in pt.hist if not moved and c is not None]
+    fails = [features(pt, marks, i, c, periods) for i, moved, c in pt.hist
+             if (avoid is not None or not moved) and c is not None]
     # новизна — наименьшее число несовпавших признаков с прошлыми неудачами; признаки — в
     # коды (равные значения — один код), сравнение — в numpy: раньше это была половина опыта
     codes = {}
@@ -283,6 +288,12 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
             if not ends:
                 continue
             g, p = min(ends)
+            if avoid is not None or want is not None:
+                at_door = arrive(agent, door, seq, k + g)
+                if avoid is not None and any(pt._cond(r, inv, at_door) is True for r in avoid):
+                    continue                     # так дверь уже известно как открыть
+                if want is not None and pt._cond(want, inv, at_door) is not True:
+                    continue
             f = features(pt, marks, inv, arrive(agent, door, seq, k + g), periods)
             far = int((past != np.array(code(f))).sum(axis=1).min()) if past is not None else len(f)
             key = (far, -(k + g))
