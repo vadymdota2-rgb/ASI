@@ -129,6 +129,19 @@ class GridEnv:
         if kind == "near1":                      # X и Y отличаются ровно на 1
             c = self.presses if door == RIDDLE else self.presses2
             return abs(c[q[1]] - c[q[2]]) == 1
+        # шаг 6.3: отложенный набор — записан до разработки и при ней не использовался
+        if kind == "same3":                      # все три поровну, хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] == c[q[3]] >= 1
+        if kind == "double":                     # X вдвое больше Y (Y хоть раз)
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == 2 * c[q[2]] >= 2
+        if kind == "sumeq":                      # X + Y = Z, Z не меньше 2
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] + c[q[2]] == c[q[3]] >= 2
+        if kind == "apart2":                     # X и Y отличаются хотя бы на 2
+            c = self.presses if door == RIDDLE else self.presses2
+            return abs(c[q[1]] - c[q[2]]) >= 2
         if kind == "not":
             return not self._holds(q[1], door)
         if kind == "or":                         # шаг 4.67: хоть одна ветвь — все её части

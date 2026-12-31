@@ -97,6 +97,11 @@ def aged_in(h):
     return set()
 
 
+AIM_PLANS = 6           # шаг 6.3: сколько догадок проверить планом за раз
+AIM_VALUES = (0, 1, -1, 2, -2)   # и в каких значениях выражения — от малых
+AIM_STEPS = 12          # и сколько нажатий в таком плане (догнать отставший счёт)
+AIM_FAILS = 3           # отказов при верном ритуале — в нём чего-то не хватает
+AIM_SEEN = 4            # догадку уже проверяли: столько попыток с нею у двери
 RARE_SEEN = 100          # «тип редок» (2 клетки) — только когда видел столько клеток (4.48)
 
 
@@ -134,7 +139,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -223,6 +228,7 @@ class CausalAgent:
         # trials (шаг 4.42): дверь ни разу не пустила — опыт: серия нажатий, какой ещё не было
         self.subgoals, self.macro, self.macro_next, self.macro_bad = subgoals, None, 0, {}
         self.trials = trials
+        self.aim = aim                          # шаг 6.3: опыт, нацеленный на непонятое — после стольких попыток
         self.unknown = unknown                  # ценность неизвестного (шаг 4.48), см. _cell_bits
         # analogy (шаг 4.50): другая дверь этой жизни уже оказалась загадкой во времени и
         # понята (есть ритуал) — новая редкая дверь, что не пустила, скорее такая же: её
@@ -341,9 +347,15 @@ class CausalAgent:
             got, marks = None, set()
             if pt.rite is None:                  # ритуала нет (не проходил или сброс): опыт 4.42
                 if self.trials and True not in self.outcomes[t]:   # и после сброса знаний — не опять
-                    got = SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks), self.rng,
+                    got = self._aimed(pos, inv, t, pt) if self._aim_on(t) else None   # шаг 6.3: догадка
+                    got = got or SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks), self.rng,
                                      design=self._design(t))
-            elif self.macro_bad.get(t) != (pt.rite, tuple(pt.rite_gs)):   # по этой модели уже не вышло
+            elif self._aim_on(t) and self._aim_due(pt):
+                # шаг 6.3: ритуал верен, а дверь не пускает — уже aim раз с прохода: в нём
+                # не хватает того, чего язык ритуала не видит. Опыт внутри ритуала (он верен
+                # у двери), нацеленный на непонятое: выражения над счётом — в новых значениях
+                got = self._aimed(pos, inv, t, pt, base=pt.rite[1])
+            if got is None and pt.rite is not None and self.macro_bad.get(t) != (pt.rite, tuple(pt.rite_gs)):
                 ways = list(pt.way[1]) if pt.way is not None else []
                 for h in (pt.rite, *pt.rite_gs, pt.best(), *ways):
                     marks |= events_in(h)
@@ -352,6 +364,8 @@ class CausalAgent:
                     got = SG.plan(self, pos, inv, t, pt, self._landmarks(t, marks), self.max_wait, rules) if rules else None
                     if got is not None:
                         break
+            if got is None and self._aim_on(t) and self.split and True in self.outcomes[t]:
+                got = self._aimed(pos, inv, t, pt)   # шаг 6.3: план исчерпан — сначала догадка
             if got is None and self.split and True in self.outcomes[t]:
                 # план по модели исчерпан, а дверь когда-то пускала: опыт там, где версии
                 # правила расходятся (шаг 4.43) — иначе модель стоит: учится она только на попытках.
@@ -443,6 +457,69 @@ class CausalAgent:
             if a is None:
                 self.macro = None
             return a
+        return None
+
+    def _aim_on(self, t):
+        """Шаг 6.3: опыты-догадки — только у двери, что давно не поддаётся: не меньше aim
+        попыток (раньше они отнимали место у обычных опытов: на уровне 13 знание к шагу 500
+        было ниже, p = 0.001)."""
+        return self.aim and self.n[t] >= self.aim
+
+    def _aim_due(self, pt):
+        """Шаг 6.3: со дня последнего прохода — не меньше AIM_FAILS отказов при верном ритуале."""
+        n = 0
+        for inv, moved, ctx in reversed(pt.hist):
+            if moved:
+                break
+            n += ctx is not None and pt._cond(pt.rite, inv, ctx) is True
+            if n >= AIM_FAILS:
+                return True
+        return False
+
+    def _aimed(self, pos, inv, door, pt, base=(), budget=AIM_PLANS):
+        """Шаг 6.3: опыт-проверка догадки. Догадки — выражения над счётом (шаг 6.2) в
+        значениях, каких у этой двери ещё не было ни разу при нажатых всех кнопках
+        выражения («X − Y = 0», «X + Y − Z = 1»): от простых к длинным, от малых значений к
+        большим. План — кратчайший, где верны и ритуал, и догадка (тот же поиск, что для
+        ритуала). base — части, что должны быть верны вместе с догадкой (ритуал; пусто —
+        догадка одна: опыт до прохода или когда план по модели исчерпан). «Не было» — меньше
+        AIM_SEEN попыток (одна серия толкает дверь EXPLORE_TRIES раз: другая часть правила
+        могла быть неверна). Пробуется не больше budget догадок за раз; None — ни одна."""
+        marks = sorted(pt.marks)
+        exprs = [e for e in pt._exprs(marks) if e[0] == "lin"]
+        if not exprs:
+            return None
+        tried = Counter()
+        for i, moved, ctx in pt.hist:
+            if ctx is None:
+                continue
+            cn = ctx.get("counts", {})
+            for e in exprs:
+                if all(cn.get(x, 0) > 0 for x, _ in e[1]):
+                    tried[e, sum(c * cn.get(x, 0) for x, c in e[1])] += 1
+        now = self._context(door).get("counts", {})
+        for v in AIM_VALUES:
+            for e in exprs:
+                if tried[e, v] >= AIM_SEEN:
+                    continue
+                # нажатие меняет выражение на ±1: дальше AIM_STEPS — не достать, и пробовать
+                # не на что (иначе такие догадки съедали весь budget)
+                if abs(v - sum(c * now.get(x, 0) for x, c in e[1])) > AIM_STEPS:
+                    continue
+                guess = ((("prog", e, ("val",)), v, v),) + tuple((("count", x, 3), 1, 3) for x, _ in e[1])
+                # кнопки — выражения (и ритуала, если он с догадкой): до AIM_STEPS нажатий
+                # (догнать счёт), а лишние кнопки не множат перебор
+                lm = self._landmarks(door, {x for x, _ in e[1]} | (events_in(pt.rite) if base else set()))
+                got = SG.plan(self, pos, inv, door, pt, lm, self.max_wait, [("all", tuple(base) + guess)],
+                              max_steps=AIM_STEPS)
+                if got is not None:
+                    got["aim"] = (e, v)
+                    if not base:
+                        got["tries"] = SG.EXPLORE_TRIES     # как опыт: толкнуть несколько раз (фаза)
+                    return got
+                budget -= 1
+                if budget <= 0:
+                    return None
         return None
 
     @staticmethod

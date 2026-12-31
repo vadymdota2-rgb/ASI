@@ -34,6 +34,7 @@ MAX_NODES = 4000       # сколько последовательностей �
 NEAREST = 3            # сколько ближайших клеток каждого ориентира рассматривать
 EXPLORE_DRAWS = 24     # сколько случайных серий сравнить для опыта до первого прохода
 EXPLORE_TRIES = 4      # сколько раз подряд толкнуть дверь в опыте (покрыть фазу)
+AIM_CAP = 4            # шаг 6.3: значения выражений над счётом — в [−4, 4] (дальше — одно и то же)
 WALK = {EMPTY, FOOD}   # где можно идти, ничего не задев
 
 
@@ -97,10 +98,10 @@ def step_off(mp, pos):
     return None
 
 
-def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
+def plan(agent, pos, inv, door, pt, marks, max_wait, rules, max_steps=MAX_STEPS):
     """Самая короткая последовательность (клетки кнопок + клетка двери, ожидание у двери),
     после которой верно хоть одно из правил rules (ритуал «И» модели двери pt): дверь,
-    по модели, пустит. None — такой нет."""
+    по модели, пустит. None — такой нет. max_steps — нажатий не больше (шаг 6.3: опыт-догадка)."""
     mp = agent.map
     d = Paths(mp, getattr(agent, "paths", None))
     cells = landmarks(mp, d, pos, marks)
@@ -147,7 +148,7 @@ def plan(agent, pos, inv, door, pt, marks, max_wait, rules):
     def grow(seq, at, k):
         nodes[0] += 1
         judge(seq, at, k)
-        if len(seq) >= MAX_STEPS or nodes[0] >= MAX_NODES:
+        if len(seq) >= max_steps or nodes[0] >= MAX_NODES:
             return
         for x in marks:
             for c in cells[x]:
@@ -264,11 +265,31 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
     codes = {}
     code = lambda f: [codes.setdefault(v, len(codes)) for v in f]      # noqa: E731
     past = np.array([code(h) for h in fails]) if fails else None
+    # шаг 6.3 (aim): опыт, нацеленный на непонятое — серия, после которой больше всего
+    # выражений над счётом (те, из которых агент сам собирает части, шаг 6.2) примут
+    # значение, какого не было ни в одной попытке у этой двери: «поровну», «на одну
+    # больше» — то, что случайно не наступает. И нажатий одной кнопки — до трёх
+    aim = (getattr(agent, "aim", 0) and agent.n[door] >= agent.aim and getattr(pt, "arith", 0)
+           and len(marks) >= 2)
+    if aim:
+        exprs = [(("prog", e, ("val",)), [x for x, _ in e[1]] if e[0] == "lin" else []) for e in pt._exprs(sorted(marks))]
+
+        def vals(c):
+            # значение и «все кнопки выражения нажаты»: X − Y = 0 при 0 и 0 — не то же, что при 3 и 3
+            cn = c.get("counts", {})
+            return [(max(-AIM_CAP, min(AIM_CAP, pt._cond(e, inv, c))), all(cn.get(x, 0) > 0 for x in xs))
+                    for e, xs in exprs]
+        tried = [set() for _ in exprs]
+        for _, _, c in pt.hist:
+            if c is not None:
+                for j, v in enumerate(vals(c)):
+                    tried[j].add(v)
+    counts = (0, 1, 1, 2, 3) if aim else (0, 1, 1, 2)
     best = None
     for _ in range(draws):
         order = []
         for x in rng.sample(marks, len(marks)):
-            order += [x] * rng.choice((0, 1, 1, 2))
+            order += [x] * rng.choice(counts)
         at, k, seq = pos, 0, []
         for x in order:
             if seq and seq[-1][0] == x:          # та же кнопка снова: сойти и вернуться
@@ -297,6 +318,9 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
             f = features(pt, marks, inv, arrive(agent, door, seq, k + g), periods)
             far = int((past != np.array(code(f))).sum(axis=1).min()) if past is not None else len(f)
             key = (far, -(k + g))
+            if aim:
+                new = sum(v not in s for v, s in zip(vals(arrive(agent, door, seq, k + g)), tried))
+                key = (new,) + key
             if bits:
                 gain = sum(pt.info_gain(inv, ctx=arrive(agent, door, seq, k + g + w))
                            for w in range(EXPLORE_TRIES))
