@@ -16,7 +16,7 @@ class Stub:
     def __init__(self, p):
         self.p, self.seen, self.timed = p, [], True
 
-    def predict(self, inv, when=None, ctx=None, simple=False):
+    def predict(self, inv, when=None, ctx=None, simple=False, vote=False):
         return self.p, False
 
     def learn(self, inv, moved, ctx=None, planned=None, trial=False):
@@ -106,6 +106,32 @@ class TestDualLife(unittest.TestCase):
         self.assertGreaterEqual(len(pt.theory.hist), len(pt.habit.hist))   # теория — и на опытах
         self.assertEqual(pt.predict(frozenset())[0], pt.belief.predict(frozenset())[0])
 
+
+class TestTieVote(unittest.TestCase):
+    def test_vote_is_belief_only(self):
+        """Голос веры (шаг 4.77): прогноз веры — среднее равных по потерям; план и учёба —
+        первая из равных, и жизнь та же, что без голосования."""
+        p = Passability(tievote=True)
+        for item in (4, 6):
+            p.add_item(item)
+            p.hyps[item]["counts"].clear()
+            p.hyps[item]["counts"][True] = [9, 10, 0]
+            p.hyps[item]["counts"][False] = [0, 10, 0]
+            p.hyps[item]["loss"] = 1.0
+        for name in list(p.hyps):
+            if name not in (4, 6):
+                p.hyps[name]["loss"] = 50.0
+        first = p.predict(frozenset({4}))[0]
+        self.assertAlmostEqual(first, 9.5 / 11)
+        self.assertAlmostEqual(p.predict(frozenset({4}), vote=True)[0], (9.5 / 11 + 0.5 / 11) / 2)
+        cfg = json.load(open("asi/agents/improved.json"))["config"]
+
+        def life(**k):
+            env, _ = curriculum.world(202, 16)
+            a, acts = CausalAgent(seed=202, **dict(cfg, **k)), []
+            live(a, env, 1200, lambda t, obs, x, nobs: acts.append(x))
+            return acts
+        self.assertEqual(life(), life(tievote=True))
 
 if __name__ == "__main__":
     unittest.main()

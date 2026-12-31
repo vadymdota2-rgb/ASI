@@ -918,7 +918,7 @@ class CausalAgent:
                 self.macro = None
         pt = self.pass_[t]
         if self.keep:                            # сбылся ли прогноз (до учёбы на этой попытке)
-            self.hits[t] = 0.9 * self.hits[t] + 0.1 * ((pt.predict(inv, ctx=ctx)[0] >= 0.5) == moved)
+            self.hits[t] = 0.9 * self.hits[t] + 0.1 * ((pt.predict(inv, ctx=ctx, vote=False)[0] >= 0.5) == moved)
         resets, changes = pt.resets, pt.changes
         pt.learn(inv, moved, ctx, planned=self.promise.pop(t, None), trial=trial)
         self.revisit.attempt(t, inv, moved, self.now, pt.changes - changes)

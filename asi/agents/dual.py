@@ -55,8 +55,9 @@ class Dual:
         for m in self.models:
             setattr(m, k, v)
 
-    def predict(self, inv, when=None, ctx=None, simple=False):
-        return self.belief.predict(inv, when=when, ctx=ctx, simple=simple)
+    def predict(self, inv, when=None, ctx=None, simple=False, vote=True):
+        """Прогноз веры: у неё равные по потерям гипотезы голосуют (tievote, шаг 4.77)."""
+        return self.belief.predict(inv, when=when, ctx=ctx, simple=simple, vote=vote)
 
     def answer(self, inv, ctx=None, simple=False):
         return self.belief.answer(inv, ctx=ctx, simple=simple)

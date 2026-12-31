@@ -171,33 +171,6 @@ class TestNative(unittest.TestCase):
                     finally:
                         N.plan = keep
 
-    def test_tievote(self):
-        """Равные голосуют (шаг 4.76): прогноз — среднее гипотез с равными потерями; C++ =
-        Python и в прогнозе, и в действиях."""
-        cfg = dict(CUR, tievote=True)
-        self.same_all([(cfg, lambda: exam.world(1004)[0], 600)])
-        from asi.arena import live
-        from asi.agents.envs import RIDDLE
-        a = C.CausalAgent(seed=7, **cfg)
-        live(a, exam.world(1004)[0], 800)
-        pt = a.pass_[RIDDLE].habit
-        fast = pt.fast()
-        self.assertIsNotNone(fast)
-        for dt in range(0, 40):
-            for inv in (frozenset(), frozenset({4})):
-                ctx = dict(a._context(RIDDLE), t=a.now + dt)
-                want = pt.predict(inv, ctx=ctx)
-                got = plan.predict(fast, inv, ctx["t"], ctx["tries"], ctx["last"], ctx.get("counts"),
-                                   RIDDLE, 0, False)
-                self.assertEqual((got[0], bool(got[1])), (want[0], bool(want[1])))
-        # две равные гипотезы спорят: «несу ключ» говорит «да», «несу второй ключ» — «нет»
-        both = {True: [9, 10, 0], False: [0, 10, 0]}
-        hyps = [(4, 1.0, both), (6, 1.0, both)]
-        for vote, want in ((False, 9.5 / 11), (True, (9.5 / 11 + 0.5 / 11) / 2)):
-            m = plan.compile(hyps, 0.5, 1.0, vote)
-            got = plan.predict(m, frozenset({4}), 0, 0, {}, {}, RIDDLE, 0, False)[0]
-            self.assertAlmostEqual(got, want)
-
     def test_wide_and(self):
         """«И» из 5 и 6 частей (уровни 10–13 учебного плана): код в 128 бит, C++ = Python
         (до 4.37 ядро на такой склейке отдавало всю модель Python)."""

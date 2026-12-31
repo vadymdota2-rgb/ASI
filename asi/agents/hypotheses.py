@@ -27,7 +27,7 @@ COUNT = 3          # счёт событий: 0, 1, 2, «3 и больше»
 WINDOWS = (2, 4, 8, 12, None)   # проверка «значение в окне (0, k]» (None — просто > 0)
 MODS = (2, 3)                   # проверка «остаток от деления на m»
 NEVER = -10**9
-TIE = 1e-9                      # «равные потери» (tievote, шаг 4.76; так же в plan.cpp)
+TIE = 1e-9                      # «равные потери» (tievote, шаги 4.76–4.77)
 
 
 def _situations(fails):
@@ -205,9 +205,10 @@ class Passability:
         # trust (шаг 4.71): счёт прогнозов каждой роли (S, G, путь, склейка-путь) до исхода —
         # роль -> сторона («да»/«нет») -> [прошёл, всего]; переживает перестройку части
         self.trust, self.record = trust, {}
-        # tievote (шаг 4.76): гипотезы с равными потерями опыт не различил — прогноз их
-        # среднее, а не первая из них (ритуал S «как при проходах» несёт и совпадения вроде
-        # «кнопка после еды»: агент всегда ел, потом жал, — и с ними всё знание обваливалось)
+        # tievote (шаги 4.76–4.77): гипотезы с равными потерями опыт не различил — прогноз
+        # веры их среднее, а не первая из них (ритуал S «как при проходах» несёт и совпадения
+        # вроде «кнопка после еды»: агент всегда ел, потом жал, — и знание обваливалось). Только
+        # для веры (predict(vote=True), Dual): план и учёба видят первую из равных
         self.tievote = tievote
         self.wayjudge = wayjudge   # во сколько раз строже судья новичка у двери с путями «ИЛИ»   # шаг 4.70: путь «ИЛИ» из выученной склейки
         self.bypath = bypath   # шаг 4.69: неожиданный проход — новый путь, а не перемена мира
@@ -1352,7 +1353,7 @@ class Passability:
             self._short = {}
         if "all" not in self._short:
             m = _nat.plan.compile([(n, h["loss"], h["counts"]) for n, h in self.hyps.items()],
-                                  self.no_data, self.plausible, self.tievote)
+                                  self.no_data, self.plausible)
             self._short["all"] = None if m is None else (m, self._weights().tobytes())
         return self._short["all"]
 
@@ -1364,12 +1365,14 @@ class Passability:
         items = self._shortlist(False)
         if "fast" not in self._short:
             self._short["fast"] = _nat.plan.compile([(n, h["loss"], h["counts"]) for n, h in items],
-                                                  self.no_data, self.plausible, self.tievote)
+                                                  self.no_data, self.plausible)
         return self._short["fast"]
 
-    def predict(self, inv, when=None, ctx=None, simple=False):
+    def predict(self, inv, when=None, ctx=None, simple=False, vote=False):
         """(вероятность пройти, нужно ли проверить — правдоподобная гипотеза без опыта).
-        when / ctx — в какой момент и в какой ситуации будет попытка (для гипотез о времени)."""
+        when / ctx — в какой момент и в какой ситуации будет попытка (для гипотез о времени).
+        vote — спрашивает вера (шаг 4.77): при tievote равные по потерям голосуют; план и
+        учёба зовут без vote и видят первую из равных, как раньше."""
         c = self._ctx(when, ctx)
         scored = []
         for name, h in self._shortlist(simple):
@@ -1378,7 +1381,7 @@ class Passability:
             scored.append((h["loss"] + (self.no_data if n == 0 else 0), name, h, cond, n))
         best = min(s[0] for s in scored)
         _, name, h, cond, n = min(scored, key=lambda s: s[0])
-        if self.tievote:
+        if self.tievote and vote:
             tie = [self._p(s[2], s[3]) for s in scored if s[0] <= best + TIE]
             p = sum(tie) / len(tie)
         else:
