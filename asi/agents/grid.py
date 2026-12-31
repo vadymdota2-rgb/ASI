@@ -103,6 +103,19 @@ class GridEnv:
             return 0 < last.get(q[2], never) - last.get(q[1], never) <= q[3]
         if kind == "odd":                        # переключатель: X нажат нечётное число раз
             return (self.presses if door == RIDDLE else self.presses2)[q[1]] % 2 == 1
+        # шаг 6.1 (asi/general.py): законы, которых нет в языке гипотез агента — только в мире
+        if kind == "more":                       # X нажат больше раз, чем Y (после прохода)
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] > c[q[2]]
+        if kind == "sum":                        # X и Y вместе — не меньше k раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] + c[q[2]] >= q[3]
+        if kind == "distinct":                   # разных кнопок нажато не меньше k
+            c = self.presses if door == RIDDLE else self.presses2
+            return sum(c[m] > 0 for m in (BUTTON, BUTTON2, BUTTON3)) >= q[1]
+        if kind == "same":                       # X и Y нажаты поровну, хоть по разу
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] >= 1
         if kind == "not":
             return not self._holds(q[1], door)
         if kind == "or":                         # шаг 4.67: хоть одна ветвь — все её части

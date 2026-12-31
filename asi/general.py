@@ -1,0 +1,138 @@
+"""Общность: законы вне языка агента (шаг 6.1).
+
+    python -m asi.general --seeds 4000:4160            # пары миров: новый закон / контроль
+    python -m asi.general --seeds 4000:4040 fetch=0    # ручки поверх improved.json
+
+Язык гипотез агента (asi/agents/hypotheses.py) повторяет язык, на котором генератор
+собирает правила дверей (asi/exam.py): «X после Y», «не дальше N шагов», «счёт», «несу
+ключ»… Новые виды частей («промежуток», «переключатель») в него добавлялись руками. Значит,
+рост на учебном плане мерит, как агент учит законы, которые я заранее ему описал, а не то,
+насколько общий у него способ учиться.
+
+Здесь двери подчиняются законам, которых в языке агента нет (только в мире,
+GridEnv._holds): «X нажата больше раз, чем Y», «X и Y вместе не меньше 3 раз», «нажато не
+меньше 2 разных кнопок», «X и Y нажаты поровну». Код агента тот же. Мир — пара: у
+двери новый закон и одна обычная часть; в контрольном мире того же засева — та же обычная
+часть и вторая обычная. Мера — как в asi/probe.py: «понял» и знание (сбалансированная
+точность на возможных ситуациях) к шагам 500–3999. Разрыв «контроль − новый» — сколько
+способности учиться держится на языке, который я ему дал.
+"""
+
+import argparse
+import json
+import os
+import random
+from collections import defaultdict
+
+from . import exam
+from .agents.causal import CausalAgent
+from .arena import live
+from .compare import CONFIG, STEPS, _knobs
+from .curriculum import ALL, feasible
+from .probe import AT, probe
+
+NEW = ("more", "sum", "distinct", "same")
+NAMES = {"more": "больше, чем", "sum": "сумма нажатий", "distinct": "разные кнопки",
+         "same": "поровну"}
+PARTNER = ("order", "after", "within", "phase", "count")   # обычная часть при новом законе
+
+
+def new_part(rng, kind):
+    x, y = rng.sample(exam.MARKS, 2)
+    return {"more": ("more", x, y), "sum": ("sum", x, y, 3), "distinct": ("distinct", 2),
+            "same": ("same", x, y)}[kind]
+
+
+
+
+def rules(seed):
+    """Засев -> (вид нового закона, правило с ним, контрольное правило). Вид — по кругу,
+    чтобы видов было поровну; обычная часть у обоих правил одна и та же."""
+    rng = random.Random(seed * 15485863 + 11)
+    kind = NEW[seed % len(NEW)]
+    for _ in range(1000):
+        base = exam.make_rule(rng, 1, PARTNER)
+        new = base + [new_part(rng, kind)]
+        other = [k for k in ALL if k != exam.part_kind(base[0])]
+        ctrl = base + exam.make_rule(rng, 1, other)
+        if exam.part_kind(ctrl[1]) == "after" and exam.part_kind(base[0]) == "after":
+            continue
+        if feasible(new) and feasible(ctrl) and ctrl[0] != ctrl[1]:
+            return kind, new, ctrl
+    raise ValueError(f"засев {seed}: выполнимой пары не нашлось")
+
+
+def world(seed, rule, n=14):
+    """Мир-загадка exam.world с этим правилом (карта и прочее — как у засева)."""
+    return exam.world(seed, rule=rule, n=n)[0]
+
+
+def life(cfg, seed, rule, steps=STEPS, at=AT, n=100):
+    """Одна жизнь: (понял, [знание к шагам at])."""
+    env = world(seed, rule)
+    agent = CausalAgent(seed=seed, **cfg)
+    grasp, seen = exam.grasp_watch(agent, env, steps)
+    out = {}
+
+    def watch(t, obs, a, nobs):
+        grasp(t, obs, a, nobs)
+        if t in at:
+            got = probe(agent, env, env.riddle, n=n, seed=seed * 7 + t)
+            out[t] = got[0] if got else 0.5
+    live(agent, env, steps, watch)
+    return exam.grasped(seen), [out.get(t, 0.5) for t in at], list(seen)
+
+
+def _job(job):
+    cfg, seed = job
+    kind, new, ctrl = rules(seed)
+    return seed, kind, life(cfg, seed, new), life(cfg, seed, ctrl), exam.rule_text(new)
+
+
+def run(cfg, seeds):
+    if (os.cpu_count() or 1) > 1:
+        import multiprocessing as mp
+        with mp.get_context("fork").Pool(os.cpu_count()) as pool:
+            return pool.map(_job, [(cfg, s) for s in seeds])
+    return [_job((cfg, s)) for s in seeds]
+
+
+def report(res):
+    lines = []
+    groups = defaultdict(list)
+    for r in res:
+        groups[r[1]].append(r)
+        groups["все"].append(r)
+    for kind in (*NEW, "все"):
+        g = groups.get(kind)
+        if not g:
+            continue
+        k = len(g)
+        gn, gc = sum(r[2][0] for r in g), sum(r[3][0] for r in g)
+        kn = [sum(r[2][1][i] for r in g) / k for i in range(len(AT))]
+        kc = [sum(r[3][1][i] for r in g) / k for i in range(len(AT))]
+        pn = sum(r[2][2][2] for r in g) / k
+        pc = sum(r[3][2][2] for r in g) / k
+        lines.append(f"{NAMES.get(kind, kind):20s} миров {k:3d}: понял {gn:3d} против {gc:3d} (контроль); "
+                     f"знание к концу {kn[-1]:.3f} против {kc[-1]:.3f}; к 1000 {kn[1]:.3f} против {kc[1]:.3f}; "
+                     f"проходов во 2-й половине {pn:.1f} против {pc:.1f}")
+    return lines
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Общность: законы вне языка агента (шаг 6.1)")
+    ap.add_argument("--seeds", default="4000:4040")
+    ap.add_argument("--out", help="сохранить жизни в JSON")
+    ap.add_argument("knobs", nargs="*", help="ручки поверх improved.json")
+    a = ap.parse_args()
+    cfg = dict(json.loads(CONFIG.read_text())["config"], **_knobs(a.knobs))
+    lo, hi = map(int, a.seeds.split(":"))
+    res = run(cfg, range(lo, hi))
+    if a.out:
+        with open(a.out, "w") as f:
+            json.dump(res, f, ensure_ascii=False)
+    print("\n".join(report(res)))
+
+
+if __name__ == "__main__":
+    main()

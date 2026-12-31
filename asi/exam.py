@@ -154,6 +154,14 @@ def rule_text(rule, names=TYPE_NAMES):
             return f"«{names[q[2]]}» не позже {q[3]} шагов после «{names[q[1]]}»"
         if k == "odd":
             return f"«{names[q[1]]}» нажата нечётное число раз после прохода"
+        if k == "more":                          # шаг 6.1: законы вне языка агента
+            return f"«{names[q[1]]}» нажата больше раз, чем «{names[q[2]]}», после прохода"
+        if k == "sum":
+            return f"«{names[q[1]]}» и «{names[q[2]]}» вместе нажаты не меньше {q[3]} раз после прохода"
+        if k == "distinct":
+            return f"нажато не меньше {q[1]} разных кнопок после прохода"
+        if k == "same":
+            return f"«{names[q[1]]}» и «{names[q[2]]}» нажаты поровну после прохода"
         if k == "or":
             return " ИЛИ ".join("(" + " И ".join(one(p) for p in b) + ")" for b in q[1:])
         return "НЕ " + one(q[1])
@@ -192,8 +200,10 @@ def _marks(q):
         return {m for p in flat([q]) for m in _marks(p)}
     if q[0] in ("order", "within", "count", "odd"):
         return {q[1]}
-    if q[0] in ("after", "gap"):
+    if q[0] in ("after", "gap", "more", "sum", "same"):
         return {q[1], q[2]}
+    if q[0] == "distinct":                      # шаг 6.1: любые кнопки
+        return set(MARKS)
     return set()
 
 
