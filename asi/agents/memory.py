@@ -33,7 +33,8 @@ def shape(name):
     if kind == "prog":
         e, test = name[1], name[2]
         what = ("dt-me" if e[2] == "me" else "dt") if e[0] == "dt" else e[0]
-        return f"prog:{what}:{test[0]}{'' if test[1] is None else test[1]}"
+        arg = test[1] if len(test) > 1 else None
+        return f"prog:{what}:{test[0]}{'' if arg is None else arg}"
     if kind == "and":
         return "and(" + ",".join(sorted(shape(p) for p in parts(name))) + ")"
     if kind == "in":                       # часть «да/нет» (шаг 4.37) — форма её части

@@ -47,8 +47,40 @@ def ctx(rng, t):
     return out
 
 
+def arith_atom(rng):
+    """Части над выражениями счёта (шаг 6.2) вперемешку с прежними."""
+    if rng.random() < 0.4:
+        return atom(rng)
+    xs = rng.sample(MARKS, rng.choice((2, 3)))
+    e = ("nz", tuple(xs)) if rng.random() < 0.2 else ("lin", tuple((x, rng.choice((1, -1))) for x in xs))
+    k = rng.randrange(3)
+    if k == 0:
+        lo = rng.randrange(-3, 4)
+        return ("prog", e, ("val",)), *rng.choice(((lo, 10**6), (-10**6, lo), (lo, lo + rng.randrange(3))))
+    return ("prog", e, (("ge", "eq")[k - 1], rng.randrange(-1, 4))), 1, 1
+
+
 @unittest.skipIf(RS is None, "Rust-ядро не собрано")
 class TestRust(unittest.TestCase):
+    def test_arith_same_as_python(self):
+        """Выражения над счётом (шаг 6.2): Rust = Python."""
+        rng = random.Random(62)
+        for _ in range(3000):
+            rules = [("all", tuple(arith_atom(rng) for _ in range(rng.randrange(1, 6)))) for _ in range(rng.randrange(1, 4))]
+            fast = RS.compile(rules)
+            self.assertIsNotNone(fast)
+            c = ctx(rng, rng.randrange(50, 500))
+            inv = frozenset(i for i in ITEMS if rng.random() < 0.5)
+            n = rng.randrange(0, 15)
+            want = None
+            for w in range(n):
+                cw = dict(c, t=c["t"] + w)
+                if any(Passability._cond(r, inv, cw) is True for r in rules):
+                    want = w
+                    break
+            got = fast.first(inv, c["last"], c.get("counts", {}), c["me"], c["tries"], c["t"], n)
+            self.assertEqual(got, want, (rules, c, inv, n))
+
     def test_same_as_python(self):
         rng = random.Random(3)
         for _ in range(3000):

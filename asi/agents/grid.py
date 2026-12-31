@@ -116,6 +116,19 @@ class GridEnv:
         if kind == "same":                       # X и Y нажаты поровну, хоть по разу
             c = self.presses if door == RIDDLE else self.presses2
             return c[q[1]] == c[q[2]] >= 1
+        # шаг 6.2: отложенный набор — записан до разработки и при ней не использовался
+        if kind == "more2":                      # X хотя бы на 2 больше, чем Y
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] >= c[q[2]] + 2
+        if kind == "cover":                      # X не меньше, чем Y и Z вместе (Y или Z хоть раз)
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] >= c[q[2]] + c[q[3]] >= 1
+        if kind == "total":                      # всего кнопок нажато не меньше k раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return sum(c[m] for m in (BUTTON, BUTTON2, BUTTON3)) >= q[1]
+        if kind == "near1":                      # X и Y отличаются ровно на 1
+            c = self.presses if door == RIDDLE else self.presses2
+            return abs(c[q[1]] - c[q[2]]) == 1
         if kind == "not":
             return not self._holds(q[1], door)
         if kind == "or":                         # шаг 4.67: хоть одна ветвь — все её части

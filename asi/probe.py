@@ -157,6 +157,10 @@ def _hyp_marks(a):
         return {a[1], a[2]}
     if k == "prog":
         e = a[1]
+        if isinstance(e, tuple) and e[0] == "lin":       # шаг 6.2
+            return {x for x, _ in e[1] if x in MARKS}
+        if isinstance(e, tuple) and e[0] == "nz":
+            return {x for x in e[1] if x in MARKS}
         return {x for x in e[1:] if x in MARKS} if isinstance(e, tuple) else set()
     return set()
 

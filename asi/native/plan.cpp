@@ -31,7 +31,8 @@ __extension__ typedef unsigned __int128 Code;
 const int MAX_WIDTH = 128 / BITS;
 const long long OFFSET = 1LL << 14;
 
-enum Op { NONE, ITEM, PHASE, SINCE, TRY, ORDER, AFTER, COUNT, PROG_DT, PROG_N, AND, IN, ALL, ANY };
+enum Op { NONE, ITEM, PHASE, SINCE, TRY, ORDER, AFTER, COUNT, PROG_DT, PROG_N, PROG_LIN, PROG_NZ, AND, IN, ALL, ANY };
+enum Test { T_OLD, T_VAL, T_GE, T_EQ };   // шаг 6.2: проверки выражений над счётом (T_OLD — in/mod)
 
 struct Node {
     int op = NONE;
@@ -43,6 +44,8 @@ struct Node {
     int left = -1, right = -1, width = 1;  // для «И»
     std::vector<int> kids;                 // ритуал: части «да/нет» (узлы IN)
     long long xk = 0, yk = 0;              // x, y как числа (ключи last/counts — числа)
+    int tk = T_OLD;                        // шаг 6.2: вид проверки выражения
+    std::vector<std::pair<long long, long long>> terms;   // Σ c·n(x): (x, c); «сколько нажато»: (x, 0)
     bool xint = false, yint = false;       // нечисловой ключ в числовом словаре не найдётся
 };
 
@@ -94,8 +97,10 @@ int intern_node(Model &m, Node &n) {
     std::string key;
     if (same_ok) {
         long long f[] = {n.op, n.k, n.hi, n.in_test, n.k_none, n.x_me, n.y_me, n.left, n.right, n.width,
-                         n.x != nullptr, n.xint, n.xk, n.y != nullptr, n.yint, n.yk, (long long)n.kids.size()};
+                         n.x != nullptr, n.xint, n.xk, n.y != nullptr, n.yint, n.yk, (long long)n.kids.size(),
+                         n.tk, (long long)n.terms.size()};
         key.append((const char *)f, sizeof f);
+        key.append((const char *)n.terms.data(), n.terms.size() * sizeof(n.terms[0]));
         key.append((const char *)n.kids.data(), n.kids.size() * sizeof(int));
         auto it = m.uniq.find(key);
         if (it != m.uniq.end()) {
@@ -148,24 +153,52 @@ int build(Model &m, PyObject *h) {
             if (!get_ll(PyTuple_GET_ITEM(h, 2), &n.k)) return bad();
         } else if (streq(kind, "prog") && sz == 3) {
             PyObject *e = PyTuple_GET_ITEM(h, 1), *test = PyTuple_GET_ITEM(h, 2);
-            if (!PyTuple_Check(e) || !PyTuple_Check(test) || PyTuple_GET_SIZE(test) != 2) return bad();
-            PyObject *tk = PyTuple_GET_ITEM(test, 0), *tv = PyTuple_GET_ITEM(test, 1);
-            if (streq(tk, "in")) {
+            if (!PyTuple_Check(e) || !PyTuple_Check(test) || PyTuple_GET_SIZE(test) < 1) return bad();
+            PyObject *tk = PyTuple_GET_ITEM(test, 0);
+            if (PyTuple_GET_SIZE(test) == 1) {
+                if (!streq(tk, "val")) return bad();
+                n.tk = T_VAL;                      // шаг 6.2: само значение
+            } else if (PyTuple_GET_SIZE(test) != 2) {
+                return bad();
+            } else if (streq(tk, "ge") || streq(tk, "eq")) {
+                n.tk = streq(tk, "ge") ? T_GE : T_EQ;
+                if (!get_ll(PyTuple_GET_ITEM(test, 1), &n.k)) return bad();
+            } else if (streq(tk, "in")) {
+                PyObject *tv = PyTuple_GET_ITEM(test, 1);
                 n.in_test = true;
                 if (tv == Py_None) n.k_none = true;
                 else if (!get_ll(tv, &n.k)) return bad();
             } else if (streq(tk, "mod")) {
-                if (!get_ll(tv, &n.k) || n.k <= 0) return bad();
+                if (!get_ll(PyTuple_GET_ITEM(test, 1), &n.k) || n.k <= 0) return bad();
             } else {
                 return bad();
             }
-            if (PyTuple_GET_SIZE(e) == 3 && streq(PyTuple_GET_ITEM(e, 0), "dt")) {
+            if (PyTuple_GET_SIZE(e) == 2 && (streq(PyTuple_GET_ITEM(e, 0), "lin") || streq(PyTuple_GET_ITEM(e, 0), "nz"))) {
+                // шаг 6.2: ("lin", ((x, c), ...)) — Σ c·n(x); ("nz", (x, ...)) — сколько из них нажаты
+                bool lin = streq(PyTuple_GET_ITEM(e, 0), "lin");
+                PyObject *ts = PyTuple_GET_ITEM(e, 1);
+                if (!PyTuple_Check(ts)) return bad();
+                n.op = lin ? PROG_LIN : PROG_NZ;
+                for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(ts); ++i) {
+                    PyObject *q = PyTuple_GET_ITEM(ts, i);
+                    long long x, c = 0;
+                    if (lin) {
+                        if (!PyTuple_Check(q) || PyTuple_GET_SIZE(q) != 2 || !get_ll(PyTuple_GET_ITEM(q, 0), &x)
+                            || !get_ll(PyTuple_GET_ITEM(q, 1), &c)) return bad();
+                    } else if (!get_ll(q, &x)) {
+                        return bad();
+                    }
+                    n.terms.push_back({x, c});
+                }
+            } else if (PyTuple_GET_SIZE(e) == 3 && streq(PyTuple_GET_ITEM(e, 0), "dt")) {
                 n.op = PROG_DT;
                 PyObject *a = PyTuple_GET_ITEM(e, 1), *b = PyTuple_GET_ITEM(e, 2);
                 n.x_me = streq(a, "me");
                 n.y_me = streq(b, "me");
                 n.x = ref(a);
                 n.y = ref(b);
+            } else if (n.tk != T_OLD) {
+                return bad();                      // новые проверки — только у выражений над счётом
             } else if (PyTuple_GET_SIZE(e) == 2 && streq(PyTuple_GET_ITEM(e, 0), "n")) {
                 n.op = PROG_N;
                 n.x = ref(PyTuple_GET_ITEM(e, 1));
@@ -343,6 +376,18 @@ bool eval_node(const Model &m, int ni, const Ctx &c, Code *out) {
         return atom_code(pymod(v, n.k), out);
     case PROG_N:
         v = lookup(c.counts, n.xint, n.xk, 0);
+        if (n.in_test) return atom_code(0 < v && (n.k_none || v <= n.k), out);
+        return atom_code(pymod(v, n.k), out);
+    case PROG_LIN:
+    case PROG_NZ:                                // шаг 6.2
+        v = 0;
+        for (auto &tc : n.terms) {
+            a = lookup(c.counts, true, tc.first, 0);
+            v += n.op == PROG_LIN ? tc.second * a : (a > 0);
+        }
+        if (n.tk == T_VAL) return atom_code(v, out);
+        if (n.tk == T_GE) return atom_code(v >= n.k, out);
+        if (n.tk == T_EQ) return atom_code(v == n.k, out);
         if (n.in_test) return atom_code(0 < v && (n.k_none || v <= n.k), out);
         return atom_code(pymod(v, n.k), out);
     case ALL: {

@@ -171,6 +171,35 @@ class TestNative(unittest.TestCase):
                     finally:
                         N.plan = keep
 
+    def test_arith(self):
+        """Выражения над счётом (шаг 6.2, arith=3): жизнь на C++ = Python в мирах с законами вне
+        прежнего языка, и прогноз модели с такими частями — до бита."""
+        from asi import general
+        cases = [(dict(CUR, arith=3), (lambda s=s: general.world(s, general.rules(s)[1])), 500)
+                 for s in (4000, 4003)]
+        self.same_all(cases)
+        a = C.CausalAgent(seed=7, **dict(CUR, arith=3))
+        env = general.world(4001, general.rules(4001)[1])
+        from asi.arena import live
+        live(a, env, 1200)
+        from asi.agents.envs import RIDDLE
+        pt = a.pass_[RIDDLE]
+        pt = getattr(pt, "habit", pt)
+        names = [n for n in pt.hyps if isinstance(n, tuple) and n[0] in ("prog", "all")
+                 and ("lin" in str(n) or "nz" in str(n))]
+        self.assertTrue(names)                   # изобрёл или собрал в ритуал части над счётом
+        fast = pt.fast()
+        self.assertIsNotNone(fast)
+        for dt in range(0, 20):
+            ctx = dict(a._context(RIDDLE), t=a.now + dt)
+            for extra in ({}, {exam.MARKS[0]: 2}, {exam.MARKS[1]: 1, exam.MARKS[2]: 3}):
+                ctx["counts"] = {**(ctx.get("counts") or {}), **extra}
+                inv = frozenset()
+                want = pt.predict(inv, ctx=ctx)
+                got = plan.predict(fast, inv, ctx["t"], ctx["tries"], ctx["last"], ctx.get("counts"),
+                                   RIDDLE, 0, False)
+                self.assertEqual((got[0], bool(got[1])), (want[0], bool(want[1])))
+
     def test_wide_and(self):
         """«И» из 5 и 6 частей (уровни 10–13 учебного плана): код в 128 бит, C++ = Python
         (до 4.37 ядро на такой склейке отдавало всю модель Python)."""

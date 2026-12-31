@@ -21,6 +21,9 @@ enum Ref {
 enum Test {
     In(Option<i64>), // значение в (0, k]
     Mod(i64),        // значение по модулю m
+    Val,             // шаг 6.2: само значение
+    Ge(i64),         // не меньше k
+    Eq(i64),         // ровно k
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +38,8 @@ enum Atom {
     After(i64, i64),           // X после Y
     Dt(Ref, Ref, Test),        // время a минус время b
     N(i64, Test),              // счёт X
+    Lin(Vec<(i64, i64)>, Test), // шаг 6.2: Σ c·(счёт x)
+    Nz(Vec<i64>, Test),        // сколько из кнопок нажаты хоть раз
     In(Box<Atom>, i64, i64),   // значение части в [lo, hi]
 }
 
@@ -74,6 +79,9 @@ fn test(v: i64, t: &Test) -> i64 {
     match t {
         Test::In(k) => (0 < v && k.is_none_or(|k| v <= k)) as i64,
         Test::Mod(m) => pymod(v, *m),
+        Test::Val => v,
+        Test::Ge(k) => (v >= *k) as i64,
+        Test::Eq(k) => (v == *k) as i64,
     }
 }
 
@@ -100,6 +108,8 @@ fn eval(a: &Atom, c: &Ctx) -> V {
             }
         }
         Atom::N(x, t) => V::Num(test(*c.counts.get(x).unwrap_or(&0), t)),
+        Atom::Lin(ts, t) => V::Num(test(ts.iter().map(|(x, k)| k * c.counts.get(x).unwrap_or(&0)).sum(), t)),
+        Atom::Nz(xs, t) => V::Num(test(xs.iter().filter(|x| *c.counts.get(*x).unwrap_or(&0) > 0).count() as i64, t)),
         Atom::In(h, lo, hi) => match eval(h, c) {
             V::Never => V::Num(0),
             V::Num(v) => V::Num((*lo <= v && v <= *hi) as i64),
@@ -128,6 +138,9 @@ fn reference(o: &Bound<PyAny>) -> Option<Ref> {
 fn parse_test(o: &Bound<PyAny>) -> Option<Test> {
     let t = o.downcast::<PyTuple>().ok()?;
     match word(&t.get_item(0).ok()?)?.as_str() {
+        "val" if t.len() == 1 => Some(Test::Val),
+        "ge" => Some(Test::Ge(int(&t.get_item(1).ok()?)?)),
+        "eq" => Some(Test::Eq(int(&t.get_item(1).ok()?)?)),
         "in" => {
             let k = t.get_item(1).ok()?;
             Some(Test::In(if k.is_none() { None } else { Some(int(&k)?) }))
@@ -169,6 +182,25 @@ fn parse(o: &Bound<PyAny>) -> Option<Atom> {
             match word(&e.get_item(0).ok()?)?.as_str() {
                 "dt" => Some(Atom::Dt(reference(&e.get_item(1).ok()?)?, reference(&e.get_item(2).ok()?)?, test)),
                 "n" => Some(Atom::N(int(&e.get_item(1).ok()?)?, test)),
+                "lin" => {
+                    let ts = e.get_item(1).ok()?;
+                    let ts = ts.downcast::<PyTuple>().ok()?;
+                    let mut out = Vec::new();
+                    for q in ts.iter() {
+                        let q = q.downcast::<PyTuple>().ok()?;
+                        out.push((int(&q.get_item(0).ok()?)?, int(&q.get_item(1).ok()?)?));
+                    }
+                    Some(Atom::Lin(out, test))
+                }
+                "nz" => {
+                    let xs = e.get_item(1).ok()?;
+                    let xs = xs.downcast::<PyTuple>().ok()?;
+                    let mut out = Vec::new();
+                    for x in xs.iter() {
+                        out.push(int(&x)?);
+                    }
+                    Some(Atom::Nz(out, test))
+                }
                 _ => None,
             }
         }

@@ -26,6 +26,10 @@ COUNT = 3          # счёт событий: 0, 1, 2, «3 и больше»
 # Готовых понятий («промежуток», «переключатель») здесь нет — только действия
 WINDOWS = (2, 4, 8, 12, None)   # проверка «значение в окне (0, k]» (None — просто > 0)
 MODS = (2, 3)                   # проверка «остаток от деления на m»
+ARITH_GE = (0, 1, 2, 3, 4)      # шаг 6.2: проверки выражений над счётом — «не меньше k»
+ARITH_EQ = (0, 1, 2)            # и «ровно k»
+BIG = 10**6                     # «без границы» у части ритуала над выражением
+ARITH_EVIDENCE = 4.0            # шаг 6.2: нат доказательства границы выражения (+ ln числа кандидатов)
 NEVER = -10**9
 TIE = 1e-9                      # «равные потери» (tievote, шаги 4.76–4.77)
 
@@ -148,8 +152,11 @@ class Passability:
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
-                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False):
+                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, arith=0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
+        # arith (шаг 6.2): кирпичи — выражения над счётом нажатий (Σ ±n(x), сколько кнопок
+        # нажато), а не готовые виды частей; изобретение (1) и ритуал (2) собирают из них части сами
+        self.arith = int(arith)
         # опыт прошлых миров (asi/agents/memory.py): знакомые формы правил — кортежи
         # форм частей. Склейки таких форм собираются с первых попыток (не вера, а поиск)
         self.recall = tuple(recall)
@@ -345,9 +352,17 @@ class Passability:
     def _prog(h, ctx):
         """("prog", выражение, проверка). Выражения: ("dt", a, b) — время a минус время b
         (a, b — ориентиры или "me", мой последний проход здесь); ("n", x) — сколько раз x
-        после моего прохода. Проверки: ("in", k) — значение в (0, k]; ("mod", m)."""
+        после моего прохода; шаг 6.2: ("lin", ((x, c), ...)) — Σ c·n(x), ("nz", (x, ...)) —
+        сколько из кнопок нажаты. Проверки: ("in", k) — значение в (0, k]; ("mod", m);
+        шаг 6.2: ("ge", k), ("eq", k) и ("val",) — само значение (для части ритуала)."""
         _, e, test = h
-        if e[0] == "dt":
+        if e[0] == "lin":                        # шаг 6.2: Σ c·(сколько раз x после прохода)
+            cn = ctx.get("counts", {})
+            v = sum(c * cn.get(x, 0) for x, c in e[1])
+        elif e[0] == "nz":                       # сколько из этих кнопок нажаты хоть раз
+            cn = ctx.get("counts", {})
+            v = sum(cn.get(x, 0) > 0 for x in e[1])
+        elif e[0] == "dt":
             last = ctx["last"]
             a = last.get(ctx.get("me") if e[1] == "me" else e[1], NEVER)
             b = last.get(ctx.get("me") if e[2] == "me" else e[2], NEVER)
@@ -358,7 +373,30 @@ class Passability:
             v = ctx.get("counts", {}).get(e[1], 0)
         if test[0] == "in":
             return 0 < v and (test[1] is None or v <= test[1])
+        if test[0] == "val":                     # само значение (часть ритуала с отрезком)
+            return v
+        if test[0] == "ge":
+            return v >= test[1]
+        if test[0] == "eq":
+            return v == test[1]
         return v % test[1]
+
+    @staticmethod
+    def _exprs(marks):
+        """Выражения над счётом (шаг 6.2): суммы двух-трёх кнопок с коэффициентами ±1 (все
+        знаки, кроме «все минус» — это та же проверка с другой стороны) и «сколько кнопок
+        нажато». Одна кнопка — это уже «счёт»."""
+        out = []
+        n = len(marks)
+        for size in (2, 3):
+            for idx in itertools.combinations(range(n), size):
+                for signs in itertools.product((1, -1), repeat=size):
+                    if all(s < 0 for s in signs):
+                        continue
+                    out.append(("lin", tuple((marks[i], s) for i, s in zip(idx, signs))))
+        if n >= 2:
+            out.append(("nz", tuple(marks)))
+        return out
 
     def _bricks(self):
         """Все части, которые можно собрать из кирпичей над известными ориентирами."""
@@ -374,6 +412,10 @@ class Passability:
                     out.append(("prog", ("dt", a, b), ("in", k)))
             for m in MODS:
                 out.append(("prog", ("n", a), ("mod", m)))
+        if self.arith & 1:
+            for e in self._exprs(marks):
+                out += [("prog", e, ("ge", k)) for k in ARITH_GE]
+                out += [("prog", e, ("eq", k)) for k in ARITH_EQ]
         if self.fit:
             out += self._fitted(marks)
         return out
@@ -416,21 +458,34 @@ class Passability:
         if not self.marks or len(self.hist) < 20:
             return
         base = self.hyps[None]["loss"]
-        tried = []
+        tried, n_ar = [], 0
         for i, item in enumerate(self._bricks()):
+            n_ar += self._is_arith(item)
             h = self.hyps.get(item) or self._try_part(item)
             if h["loss"] < base - 1.0:           # объясняет хотя бы на нат лучше «ни от чего»
                 tried.append((h["loss"], i, item, h))
         tried.sort()
-        best = [item for _, _, item, _ in tried[:keep]]
+        chosen = [t for t in tried if not self._is_arith(t[2])][:keep]
+        # шаг 6.2: выражения над счётом — своё место (одно) сверх прежних keep, чтобы не
+        # вытеснять части прежнего языка; и цена по длине описания: выбор одного из n
+        # выражений стоит ln n нат — такая часть должна объяснять на 1 + ln n нат лучше
+        ar = [t for t in tried if self._is_arith(t[2])]
+        if ar and ar[0][0] < base - 1.0 - math.log(n_ar):
+            chosen.append(ar[0])
+        best = [item for _, _, item, _ in chosen]
         for item in self.invented:
             if item not in best and item in self.hyps:
                 del self.hyps[item]
-        for _, _, item, h in tried[:keep]:
+        for _, _, item, h in chosen:
             if item not in self.hyps:
                 self.hyps[item] = h
         self.invented = best
         self._short = None
+
+    @staticmethod
+    def _is_arith(item):
+        """Часть над выражением счёта (шаг 6.2)?"""
+        return isinstance(item, tuple) and item[0] == "prog" and item[1][0] in ("lin", "nz")
 
     def _binarize(self, top=6):
         """Свернуть лучшие многозначные части (фаза, шаги после X, счёт) в «да/нет»:
@@ -515,7 +570,56 @@ class Passability:
             phase = self._missing_phase(pos, parts)
             if phase is not None:
                 parts.append(phase)
+        if self.arith & 2:                               # шаг 6.2: границы выражений над счётом
+            parts += self._arith_cut(pos, parts, marks)
         return ("all", tuple(parts)) if parts else None
+
+    def _arith_cut(self, pos, parts, marks, least=2, most=3):
+        """Границы выражений над счётом (шаг 6.2) — только там, где ритуалу чего-то не
+        хватает: есть отказы внутри него (все части верны, а дверь не пустила). Граница —
+        как при всех проходах (значение не ниже наименьшего или не выше наибольшего), из
+        них — та, что отсекает больше всего таких отказов (не меньше least; при равенстве —
+        короче выражение), и так до most границ. Ритуал, который отказы уже объясняет
+        (длинные правила своего языка), не меняется — иначе он обрастал совпадениями.
+        Тот же принцип, что у фазы (_missing_phase, шаг 4.39). И граница — не совпадение
+        (как у терпимой фазы, шаг 4.40): если выражение ни при чём, все m проходов попали
+        бы в неё с вероятностью q^m (q — доля попыток внутри ритуала, что в ней); нужно
+        −m·ln q ≥ ARITH_EVIDENCE + ln(число кандидатов). Без этого на уровне 16 отказы
+        после смены правила «объяснялись» случайной границей, и смену агент не замечал."""
+        fails = [(inv, ctx) for inv, moved, ctx in self.hist if not moved and self._inside(parts, inv, ctx)]
+        if len(fails) < least:
+            return []
+        cands = []
+        for e in self._exprs(marks):
+            a = ("prog", e, ("val",))
+            vs = [self._cond(a, inv, ctx) for inv, ctx in pos]
+            size = len(e[1])
+            cands += [(size, (a, min(vs), BIG)), (size, (a, -BIG, max(vs)))]
+        if not cands:                                    # меньше двух кнопок — выражений нет
+            return []
+        need = ARITH_EVIDENCE + math.log(len(cands))
+        tries = [(inv, ctx) for inv, _, ctx in self.hist if self._inside(parts, inv, ctx)]
+        out = []
+        for _ in range(most):
+            best = None
+            for size, part in cands:
+                cut = sum(not self._inside([part], inv, ctx) for inv, ctx in fails)
+                if cut < least:
+                    continue
+                q = sum(self._inside([part], inv, ctx) for inv, ctx in tries) / max(1, len(tries))
+                if not 0.0 < q < 1.0 or -len(pos) * math.log(q) < need:
+                    continue
+                key = (cut, -size)
+                if best is None or key > best[0]:
+                    best = (key, part)
+            if best is None:
+                break
+            out.append(best[1])
+            fails = [(inv, ctx) for inv, ctx in fails if self._inside([best[1]], inv, ctx)]
+            tries = [(inv, ctx) for inv, ctx in tries if self._inside([best[1]], inv, ctx)]
+            if len(fails) < least:
+                break
+        return out
 
     def _missing_phase(self, pos, parts, least=2):
         """Отказы внутри ритуала: верны все его части, а дверь не пустила — части не
@@ -1425,6 +1529,14 @@ class Passability:
             return f"сколько раз «{names[n[1]]}» после моего прохода"
         if n[0] == "prog":
             e, test = n[1], n[2]
+            if e[0] in ("lin", "nz"):            # шаг 6.2
+                if e[0] == "nz":
+                    v = "сколько из " + ", ".join(f"«{names[x]}»" for x in e[1]) + " нажаты"
+                else:
+                    v = " ".join(("+ " if c > 0 else "− ") + f"«{names[x]}»" for x, c in e[1]).lstrip("+ ")
+                    v = "число нажатий " + v
+                how = {"ge": "не меньше", "eq": "ровно"}.get(test[0])
+                return f"{v} {how} {test[1]} (придумал сам)" if how else f"{v} (придумал сам)"
             if e[0] == "dt":
                 b = "моего прохода" if e[2] == "me" else f"«{names[e[2]]}»"
                 w = "" if test[1] is None else f" не больше чем на {test[1]} шаг."
@@ -1444,6 +1556,9 @@ class Passability:
                     return f"НЕ «{names[a[1]]}» после «{names[a[2]]}»"
                 if a[0] == "prog" and a[1][0] == "n":
                     return f"«{names[a[1][1]]}» после прохода {'нечётное' if lo else 'чётное'} число раз"
+                if a[0] == "prog" and a[2] == ("val",):     # шаг 6.2: граница выражения
+                    v = Passability.name_text(a, names).replace(" (придумал сам)", "")
+                    return f"{v} не меньше {lo}" if hi >= BIG else f"{v} не больше {hi}" if lo <= -BIG else f"{v} от {lo} до {hi}"
                 return Passability.name_text(a, names)
             return "как при проходах: " + "; ".join(one(*p) for p in n[1])
         if n[0] == "in":

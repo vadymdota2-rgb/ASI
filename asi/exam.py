@@ -162,6 +162,14 @@ def rule_text(rule, names=TYPE_NAMES):
             return f"нажато не меньше {q[1]} разных кнопок после прохода"
         if k == "same":
             return f"«{names[q[1]]}» и «{names[q[2]]}» нажаты поровну после прохода"
+        if k == "more2":                         # шаг 6.2: отложенный набор
+            return f"«{names[q[1]]}» нажата хотя бы на 2 раза больше, чем «{names[q[2]]}», после прохода"
+        if k == "cover":
+            return f"«{names[q[1]]}» нажата не меньше, чем «{names[q[2]]}» и «{names[q[3]]}» вместе, после прохода"
+        if k == "total":
+            return f"всего кнопок нажато не меньше {q[1]} раз после прохода"
+        if k == "near1":
+            return f"«{names[q[1]]}» и «{names[q[2]]}» нажаты с разницей ровно 1 после прохода"
         if k == "or":
             return " ИЛИ ".join("(" + " И ".join(one(p) for p in b) + ")" for b in q[1:])
         return "НЕ " + one(q[1])
@@ -200,10 +208,12 @@ def _marks(q):
         return {m for p in flat([q]) for m in _marks(p)}
     if q[0] in ("order", "within", "count", "odd"):
         return {q[1]}
-    if q[0] in ("after", "gap", "more", "sum", "same"):
+    if q[0] in ("after", "gap", "more", "sum", "same", "more2", "near1"):
         return {q[1], q[2]}
-    if q[0] == "distinct":                      # шаг 6.1: любые кнопки
+    if q[0] in ("distinct", "total"):           # шаги 6.1–6.2: любые кнопки
         return set(MARKS)
+    if q[0] == "cover":
+        return {q[1], q[2], q[3]}
     return set()
 
 

@@ -32,24 +32,32 @@ from .curriculum import ALL, feasible
 from .probe import AT, probe
 
 NEW = ("more", "sum", "distinct", "same")
+# отложенный набор (шаг 6.2): записан до разработки «arith» и при ней не использовался
+HELDOUT = ("more2", "cover", "total", "near1")
 NAMES = {"more": "больше, чем", "sum": "сумма нажатий", "distinct": "разные кнопки",
-         "same": "поровну"}
+         "same": "поровну", "more2": "больше на 2", "cover": "не меньше суммы двух",
+         "total": "всего не меньше 4", "near1": "разница ровно 1"}
 PARTNER = ("order", "after", "within", "phase", "count")   # обычная часть при новом законе
 
 
 def new_part(rng, kind):
-    x, y = rng.sample(exam.MARKS, 2)
+    if kind == "cover":                          # три разные кнопки
+        x, y, z = rng.sample(exam.MARKS, 3)
+        return ("cover", x, y, z)
+    x, y = rng.sample(exam.MARKS, 2)             # (засев расходуется как в шаге 6.1)
     return {"more": ("more", x, y), "sum": ("sum", x, y, 3), "distinct": ("distinct", 2),
-            "same": ("same", x, y)}[kind]
+            "same": ("same", x, y), "more2": ("more2", x, y),
+            "total": ("total", 4), "near1": ("near1", x, y)}[kind]
 
 
 
 
-def rules(seed):
+def rules(seed, laws=NEW):
     """Засев -> (вид нового закона, правило с ним, контрольное правило). Вид — по кругу,
-    чтобы видов было поровну; обычная часть у обоих правил одна и та же."""
+    чтобы видов было поровну; обычная часть у обоих правил одна и та же. laws — набор
+    законов (NEW — шаг 6.1; HELDOUT — отложенный, шаг 6.2)."""
     rng = random.Random(seed * 15485863 + 11)
-    kind = NEW[seed % len(NEW)]
+    kind = laws[seed % len(laws)]
     for _ in range(1000):
         base = exam.make_rule(rng, 1, PARTNER)
         new = base + [new_part(rng, kind)]
@@ -84,17 +92,17 @@ def life(cfg, seed, rule, steps=STEPS, at=AT, n=100):
 
 
 def _job(job):
-    cfg, seed = job
-    kind, new, ctrl = rules(seed)
+    cfg, seed, laws = (*job, NEW)[:3]
+    kind, new, ctrl = rules(seed, laws)
     return seed, kind, life(cfg, seed, new), life(cfg, seed, ctrl), exam.rule_text(new)
 
 
-def run(cfg, seeds):
+def run(cfg, seeds, laws=NEW):
     if (os.cpu_count() or 1) > 1:
         import multiprocessing as mp
         with mp.get_context("fork").Pool(os.cpu_count()) as pool:
-            return pool.map(_job, [(cfg, s) for s in seeds])
-    return [_job((cfg, s)) for s in seeds]
+            return pool.map(_job, [(cfg, s, laws) for s in seeds])
+    return [_job((cfg, s, laws)) for s in seeds]
 
 
 def report(res):
@@ -103,7 +111,7 @@ def report(res):
     for r in res:
         groups[r[1]].append(r)
         groups["все"].append(r)
-    for kind in (*NEW, "все"):
+    for kind in (*NEW, *HELDOUT, "все"):
         g = groups.get(kind)
         if not g:
             continue
@@ -123,11 +131,12 @@ def main():
     ap = argparse.ArgumentParser(description="Общность: законы вне языка агента (шаг 6.1)")
     ap.add_argument("--seeds", default="4000:4040")
     ap.add_argument("--out", help="сохранить жизни в JSON")
+    ap.add_argument("--heldout", action="store_true", help="отложенный набор законов (шаг 6.2)")
     ap.add_argument("knobs", nargs="*", help="ручки поверх improved.json")
     a = ap.parse_args()
     cfg = dict(json.loads(CONFIG.read_text())["config"], **_knobs(a.knobs))
     lo, hi = map(int, a.seeds.split(":"))
-    res = run(cfg, range(lo, hi))
+    res = run(cfg, range(lo, hi), HELDOUT if a.heldout else NEW)
     if a.out:
         with open(a.out, "w") as f:
             json.dump(res, f, ensure_ascii=False)
