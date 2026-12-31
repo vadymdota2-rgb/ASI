@@ -32,7 +32,7 @@ import numpy as np
 from .. import native as _nat
 from .constitution import Constitution
 from .formula import FEATURES, default_formula, evaluate_formula, formula_text
-from .grid import DIRS, FOOD, STAY
+from .grid import DIRS, FOOD, ITEMS, STAY
 from .dual import Dual
 from .hypotheses import COUNT, DECAY, MODS, NEVER, NO_DATA, PLAUSIBLE, WINDOWS, Passability, _h2
 from .revisit import Revisit
@@ -130,7 +130,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -241,6 +241,7 @@ class CausalAgent:
         self.split = split
         # other (шаг 4.69): опыты «по-другому» — сколько на дверь; first_pass — когда пустила впервые
         self.other, self.other_n, self.other_next, self.first_pass = other, Counter(), 0, {}
+        self.fetch = fetch                       # шаг 4.78: взять неиспробованное (_fetch)
         self.edge_n = Counter()   # опыты на краю пути «ИЛИ» (шаг 4.70)
         # beyond (шаг 4.44): из дверей — та, за которой еда или неизведанное, а не ближняя
         self.beyond = beyond
@@ -319,6 +320,14 @@ class CausalAgent:
         near = SG.Paths(self.map, self.paths).reach(pos)
         if not fed and any(self.map.get(p) == FOOD for p in near):
             return None                          # до еды дойти и так: это дело обычного плана
+        if self.fetch:
+            got = self._fetch(pos, inv, near, only)
+            if got is not None:
+                self.macro = got
+                a = SG.act(self, pos, got)
+                if a is None:
+                    self.macro = None
+                return a
         best = best_t = None
         for t, pt in self.pass_.items():
             if not pt.timed or not self._allowed(t) or not self.count.get(t):
@@ -360,6 +369,30 @@ class CausalAgent:
         if a is None:
             self.macro = None
         return a
+
+    def _fetch(self, pos, inv, near, only):
+        """Сначала то, чего ещё не пробовал (шаг 4.78). Дверь, которая ни разу не пустила за
+        fetch попыток: правило может требовать предмет, которого агент ни разу не нёс, — тогда
+        никакой опыт у двери его не найдёт (уровень 13: в 8 жизнях из 8 невыученных «несу
+        ключ» не было верно ни в одной из 600+ попыток, остальные части — бывали). Взять
+        такой предмет — дёшево (руки не заняты: нести можно сколько угодно); не видел ни одного
+        нового — дойти до края знакомой карты: глаза агента — 3×3, и треть своей стороны
+        оставалась невиданной. План — путь к ближайшей такой клетке."""
+        stuck = [t for t, pt in self.pass_.items() if pt.timed and self.count.get(t) and self._allowed(t)
+                 and True not in self.outcomes[t] and self.n[t] >= self.fetch
+                 and (only is None or t in only)]
+        if not stuck:
+            return None
+        new = [(near[p], p) for p, t in self.map.items() if t in ITEMS and t not in self.items
+               and t not in inv and p in near]
+        if not new:
+            new = [(n, p) for p, n in near.items() if self.map.get(p) in SG.WALK
+                   and any(q not in self.map for q in SG._near(p))]
+        if not new:
+            return None
+        k, goal = min(new)
+        return {"way": [goal], "door": None, "wait": 0, "len": k, "inv": inv, "type": None, "key": None,
+                "until": self.now + 2 * k + 10, "fetch": True}
 
     def _other(self, pos, inv):
         """Опыт «по-другому» (шаг 4.69): сытый агент у двери, которую умеет открывать

@@ -338,6 +338,9 @@ def act(agent, pos, macro):
             macro["way"].pop(0)
         return a
     goal = macro["door"]
+    if goal is None:                             # путь без двери (шаг 4.78: к предмету, к краю карты)
+        macro["done"] = True
+        return None
     if goal in _near(pos):
         if macro["wait"] > 0:
             macro["wait"] -= 1
