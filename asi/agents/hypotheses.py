@@ -10,7 +10,7 @@
 import copy
 import itertools
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -382,10 +382,12 @@ class Passability:
         return v % test[1]
 
     @staticmethod
-    def _exprs(marks):
+    def _exprs(marks, wide=False):
         """Выражения над счётом (шаг 6.2): суммы двух-трёх кнопок с коэффициентами ±1 (все
         знаки, кроме «все минус» — это та же проверка с другой стороны) и «сколько кнопок
-        нажато». Одна кнопка — это уже «счёт»."""
+        нажато». Одна кнопка — это уже «счёт». wide (шаг 6.5): и второй уровень — те же
+        суммы, где у одной кнопки коэффициент ±2 («X − 2·Y», «X + Y − 2·Z»); он идёт после
+        первого и стоит дороже (Passability._level)."""
         out = []
         n = len(marks)
         for size in (2, 3):
@@ -396,7 +398,21 @@ class Passability:
                     out.append(("lin", tuple((marks[i], s) for i, s in zip(idx, signs))))
         if n >= 2:
             out.append(("nz", tuple(marks)))
+        if wide:
+            for size in (2, 3):
+                for idx in itertools.combinations(range(n), size):
+                    for j in range(size):
+                        for signs in itertools.product((1, -1), repeat=size):
+                            if all(s < 0 for s in signs):
+                                continue
+                            cs = [s * (2 if k == j else 1) for k, s in enumerate(signs)]
+                            out.append(("lin", tuple((marks[i], c) for i, c in zip(idx, cs))))
         return out
+
+    @staticmethod
+    def _level(e):
+        """Уровень выражения (шаг 6.5): 1 — коэффициенты ±1, 2 — есть ±2."""
+        return 2 if e[0] == "lin" and any(abs(c) > 1 for _, c in e[1]) else 1
 
     def _bricks(self):
         """Все части, которые можно собрать из кирпичей над известными ориентирами."""
@@ -413,7 +429,7 @@ class Passability:
             for m in MODS:
                 out.append(("prog", ("n", a), ("mod", m)))
         if self.arith & 1:
-            for e in self._exprs(marks):
+            for e in self._exprs(marks, self.arith & 4):
                 out += [("prog", e, ("ge", k)) for k in ARITH_GE]
                 out += [("prog", e, ("eq", k)) for k in ARITH_EQ]
         if self.fit:
@@ -442,6 +458,51 @@ class Passability:
         return [("prog", ("dt", a, b), ("in", top[(a, b)])) for a in marks for b in marks + ["me"]
                 if (a, b) in top and top[(a, b)] not in WINDOWS]
 
+    def _try_arith(self, items):
+        """Шаг 6.5: то же, что _try_part, для многих частей над выражениями счёта разом —
+        значения всех выражений по всей истории одним умножением матриц, учёт по шагам
+        истории — векторами по частям. Числа те же до бита (тесты). {часть: гипотеза}."""
+        lin = [it for it in items if it[1][0] == "lin" and it[2][0] in ("ge", "eq")]
+        if not lin or not self.hist or any(ctx is None for _, _, ctx in self.hist):
+            return {}
+        marks = sorted({x for it in lin for x, _ in it[1][1]})
+        col = {x: j for j, x in enumerate(marks)}
+        cnt = np.array([[ctx.get("counts", {}).get(x, 0) for x in marks] for _, _, ctx in self.hist], dtype=np.int64)
+        coef = np.zeros((len(marks), len(lin)), dtype=np.int64)
+        for j, it in enumerate(lin):
+            for x, c in it[1][1]:
+                coef[col[x], j] = c
+        val = cnt @ coef
+        k = np.array([it[2][1] for it in lin], dtype=np.int64)
+        ge = np.array([it[2][0] == "ge" for it in lin])
+        cond = np.where(ge, val >= k, val == k)            # история × части
+        B = len(lin)
+        m, n, t = np.zeros((2, B)), np.zeros((2, B)), np.zeros((2, B))
+        seen = np.zeros((2, B), dtype=bool)
+        loss = np.zeros(B)
+        idx = np.arange(B)
+        for r, (_, moved, ctx) in enumerate(self.hist):
+            now = ctx["t"]
+            c = cond[r].astype(np.int64)
+            mm, nn, tt, ss = m[c, idx], n[c, idx], t[c, idx], seen[c, idx]
+            if self.forget != 1.0:
+                f = self.forget ** (now - tt)
+                mm, nn = mm * f, nn * f
+            mm, nn = np.where(ss, mm, 0.0), np.where(ss, nn, 0.0)
+            p = (mm + 0.5) / (nn + 1)
+            loss = self.decay * loss - np.log(p if moved else 1 - p)
+            m[c, idx], n[c, idx], t[c, idx], seen[c, idx] = mm + moved, nn + 1, now, True
+        out = {}
+        for j, it in enumerate(lin):
+            h = self._fresh()
+            for v in (False, True):
+                if seen[int(v), j]:
+                    mv, nv = m[int(v), j].item(), n[int(v), j].item()
+                    h["counts"][v] = [mv, nv, int(t[int(v), j])] if self.forget != 1.0 else [int(mv), int(nv), int(t[int(v), j])]
+            h["loss"] = float(loss[j])
+            out[it] = h
+        return out
+
     def _try_part(self, item):
         """Гипотеза, обученная на прошлом опыте (без добавления в модель)."""
         h = self._fresh()
@@ -458,20 +519,26 @@ class Passability:
         if not self.marks or len(self.hist) < 20:
             return
         base = self.hyps[None]["loss"]
-        tried, n_ar = [], 0
-        for i, item in enumerate(self._bricks()):
-            n_ar += self._is_arith(item)
-            h = self.hyps.get(item) or self._try_part(item)
+        tried, n_ar = [], Counter()
+        bricks = self._bricks()
+        # шаг 6.5: части над выражениями — разом (те же числа до бита, в разы быстрее)
+        fast = self._try_arith([b for b in bricks if self._is_arith(b) and b not in self.hyps]) if self.arith & 1 else {}
+        for i, item in enumerate(bricks):
+            if self._is_arith(item):
+                n_ar[self._level(item[1])] += 1
+            h = self.hyps.get(item) or fast.get(item) or self._try_part(item)
             if h["loss"] < base - 1.0:           # объясняет хотя бы на нат лучше «ни от чего»
                 tried.append((h["loss"], i, item, h))
         tried.sort()
         chosen = [t for t in tried if not self._is_arith(t[2])][:keep]
         # шаг 6.2: выражения над счётом — своё место (одно) сверх прежних keep, чтобы не
         # вытеснять части прежнего языка; и цена по длине описания: выбор одного из n
-        # выражений стоит ln n нат — такая часть должна объяснять на 1 + ln n нат лучше
-        ar = [t for t in tried if self._is_arith(t[2])]
-        if ar and ar[0][0] < base - 1.0 - math.log(n_ar):
-            chosen.append(ar[0])
+        # выражений стоит ln n нат — такая часть должна объяснять на 1 + ln n нат лучше.
+        # Шаг 6.5: второй уровень — ещё ln n2 нат (сказать «уровень 2» и выбрать в нём)
+        cost = {1: 1.0 + math.log(max(1, n_ar[1])), 2: 1.0 + math.log(max(1, n_ar[1])) + math.log(max(1, n_ar[2]))}
+        ar = sorted((t[0] + cost[self._level(t[2][1])] - cost[1], t[1], t) for t in tried if self._is_arith(t[2]))
+        if ar and ar[0][2][0] < base - cost[self._level(ar[0][2][2][1])]:
+            chosen.append(ar[0][2])
         best = [item for _, _, item, _ in chosen]
         for item in self.invented:
             if item not in best and item in self.hyps:
@@ -571,7 +638,7 @@ class Passability:
             if phase is not None:
                 parts.append(phase)
         if self.arith & 2:                               # шаг 6.2: границы выражений над счётом
-            parts += self._arith_cut(pos, parts, marks)
+            parts += self._arith_cut(pos, parts, marks, most=4 if self.arith & 4 else 3)
         return ("all", tuple(parts)) if parts else None
 
     def _arith_cut(self, pos, parts, marks, least=2, most=3):
@@ -590,14 +657,16 @@ class Passability:
         if len(fails) < least:
             return []
         cands = []
-        for e in self._exprs(marks):
+        for e in self._exprs(marks, self.arith & 4):
             a = ("prog", e, ("val",))
             vs = [self._cond(a, inv, ctx) for inv, ctx in pos]
-            size = len(e[1])
+            size = len(e[1]) + 10 * (self._level(e) - 1)  # при равенстве — проще
             cands += [(size, (a, min(vs), BIG)), (size, (a, -BIG, max(vs)))]
         if not cands:                                    # меньше двух кнопок — выражений нет
             return []
-        need = ARITH_EVIDENCE + math.log(len(cands))
+        n1 = sum(1 for size, _ in cands if size < 10)
+        # шаг 6.5: граница второго уровня — ещё ln (их числа) нат доказательства
+        need = {1: ARITH_EVIDENCE + math.log(n1), 2: ARITH_EVIDENCE + math.log(n1) + math.log(max(1, len(cands) - n1))}
         tries = [(inv, ctx) for inv, _, ctx in self.hist if self._inside(parts, inv, ctx)]
         out = []
         for _ in range(most):
@@ -607,7 +676,7 @@ class Passability:
                 if cut < least:
                     continue
                 q = sum(self._inside([part], inv, ctx) for inv, ctx in tries) / max(1, len(tries))
-                if not 0.0 < q < 1.0 or -len(pos) * math.log(q) < need:
+                if not 0.0 < q < 1.0 or -len(pos) * math.log(q) < need[1 + (size >= 10)]:
                     continue
                 key = (cut, -size)
                 if best is None or key > best[0]:

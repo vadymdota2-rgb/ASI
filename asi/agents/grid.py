@@ -155,6 +155,19 @@ class GridEnv:
         if kind == "within1":                    # почти поровну, обе хоть раз
             c = self.presses if door == RIDDLE else self.presses2
             return abs(c[q[1]] - c[q[2]]) <= 1 and c[q[1]] >= 1 and c[q[2]] >= 1
+        # шаг 6.5: отложенный набор — записан до разработки и при ней не использовался
+        if kind == "twoone":                     # X = 2·Y + 1, Y хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == 2 * c[q[2]] + 1 and c[q[2]] >= 1
+        if kind == "chain":                      # X = Y + 1 = Z + 2
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] + 1 == c[q[3]] + 2
+        if kind == "halfsum":                    # X + Y = 2·Z, Z хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] + c[q[2]] == 2 * c[q[3]] and c[q[3]] >= 1
+        if kind == "eqnot":                      # X и Y поровну (хоть раз), Z не нажата
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] >= 1 and c[q[3]] == 0
         if kind == "not":
             return not self._holds(q[1], door)
         if kind == "or":                         # шаг 4.67: хоть одна ветвь — все её части

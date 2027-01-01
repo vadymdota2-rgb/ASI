@@ -23,10 +23,10 @@
 Конституция — та же, что у агента v1.
 """
 
+import math
 import random
 from collections import Counter, defaultdict, deque
 
-import math
 import numpy as np
 
 from .. import native as _nat
@@ -101,6 +101,12 @@ AIM_PLANS = 6           # шаг 6.3: сколько догадок провер
 AIM_VALUES = (0, 1, -1, 2, -2)   # и в каких значениях выражения — от малых
 AIM_STEPS = 12          # и сколько нажатий в таком плане (догнать отставший счёт)
 AIM_FAILS = 3           # отказов при верном ритуале — в нём чего-то не хватает
+AIM_PAIR = (0, 1, -1)   # шаг 6.5: значения в догадке из двух равенств
+AIM_TOTAL = 200         # шаг 6.5: решение системы — не больше стольких нажатий всего
+AIM_LEVEL = 1.0         # шаг 6.5: цена догадки (нат): второй уровень выражения,
+AIM_VALUE = 1.0         #   каждая единица значения,
+AIM_AND = 0.5           #   второе равенство
+AIM_WALK = 4            # шаг 6.5: цена захода к двери (в нажатиях)
 AIM_RATE = 0.1          # шаг 6.4: «пускает редко» — проходов меньше этой доли попыток
 AIM_PASSES = 5          # шаг 6.4: дверь «не поддаётся» — проходов меньше стольких
 NEVER_SEEN = -10**9
@@ -142,7 +148,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -233,6 +239,7 @@ class CausalAgent:
         self.trials = trials
         self.passes = Counter()                 # дверь -> проходов за всю жизнь (6.4)
         self.aim_goal = {}                      # дверь -> (значение, выражение): далёкая догадка (6.4)
+        self.virgin = virgin                    # шаг 6.5: порог опытов-догадок у двери, что не пускала
         self.vary = vary                        # шаг 6.4: догадка при разной последней кнопке; опыты и сытым
         self.aim = aim                          # шаг 6.3: опыт, нацеленный на непонятое — после стольких попыток
         self.unknown = unknown                  # ценность неизвестного (шаг 4.48), см. _cell_bits
@@ -483,7 +490,10 @@ class CausalAgent:
         уровне 16 после смены правила настойчивые догадки отнимали время у учёбы (знание к
         шагу 2000 ниже, 0/7, p = 0.016)."""
         if self.vary:                            # шаг 6.4: и пускает редко — меньше AIM_RATE попыток
-            return self.aim and self.n[t] >= self.aim and self.passes[t] < AIM_RATE * self.n[t]
+            # шаг 6.5 (virgin): дверь, что не пустила ни разу, — раньше (там нечего терять:
+            # потери уровня 16 были после смены правила — у двери, что пускала)
+            need = self.virgin if self.virgin and not self.passes[t] else self.aim
+            return self.aim and self.n[t] >= need and self.passes[t] < AIM_RATE * self.n[t]
         return self.aim and self.n[t] >= self.aim
 
     def _aim_due(self, pt):
@@ -511,6 +521,8 @@ class CausalAgent:
         if not exprs:
             return None
         vary = self.vary and not base
+        if self.vary and getattr(pt, "arith", 0) & 4:
+            return self._aimed_wide(pos, inv, door, pt, marks, budget, base)
         tried, lastc = Counter(), Counter()
         for i, moved, ctx in pt.hist:
             if ctx is None:
@@ -572,6 +584,207 @@ class CausalAgent:
                 if budget <= 0:
                     return None
         return None
+
+    def _aimed_wide(self, pos, inv, door, pt, marks, budget, base=()):
+        """Шаг 6.5: опыт-догадка шире. Догадка — одно равенство над выражением обоих уровней
+        («X − 2·Y = 0») или два сразу («X − Y = 0 и Y − Z = 0»: «все три поровну» — не одно
+        выражение). Время — по простоте (как в поиске Левина): догадка с ценой описания L
+        получает попыток ∝ e^−L — первой берётся та, у которой (попыток + 1)·e^L меньше.
+        Нужный счёт — решение системы (Passability нет дела до порядка нажатий), и последней —
+        то одна, то другая кнопка (шаг 6.4); далёкий — по частям. С base (ритуал: догадка —
+        вместе с ним) — план тем же поиском, что для ритуала (после прохода счёт мал)."""
+        one = [e for e in pt._exprs(marks, True) if e[0] == "lin"]
+        two = [e for e in one if len(e[1]) == 2 and pt._level(e) == 1]
+        guesses = [((e, v),) for e in one for v in AIM_VALUES]
+        guesses += [((a, u), (b, w)) for i, a in enumerate(two) for b in two[i + 1:]
+                    if {x for x, _ in a[1]} != {x for x, _ in b[1]} for u in AIM_PAIR for w in AIM_PAIR]
+        tried, lastc = self._aim_tried(pt, marks, one, guesses)
+        now = self._context(door).get("counts", {})
+        if base:
+            return self._aimed_rite(pos, inv, door, pt, guesses, tried, now, budget, base)
+        goal = self.aim_goal.get(door)
+        # Левин: и время проверки — цена (сколько нажатий до неё; без этого далёкая догадка
+        # тянулась десятком заходов, а ближние ждали)
+        key = {g: (tried[g] + 1) * math.exp(self._aim_cost(pt, g)) * (self._aim_far(g, now) + AIM_WALK)
+               for g in guesses}
+        order = sorted(guesses, key=lambda g: (g != goal, key[g]))
+        for g in order:
+            lasts = sorted((m for m in marks if lastc[g, m] < AIM_SEEN), key=lambda m: (lastc[g, m], m))
+            if not lasts:
+                continue
+            walked = False
+            for m in lasts:
+                seq = self._aim_solve(g, now, m)
+                if seq is None:
+                    continue
+                walked = True
+                far = len(seq) > AIM_STEPS
+                if far:
+                    if goal is not None and goal != g:
+                        continue                 # начатая далёкая — до конца
+                    seq = seq[:AIM_STEPS]
+                self.aim_goal[door] = g if far else None
+                if far:
+                    rule = ("all", ())           # промежуточная серия: к двери как есть
+                else:
+                    parts = tuple(((("prog", e, ("val",)), v, v)) for e, v in g)
+                    parts += tuple((("count", x, 3), 1, 3) for x in sorted({x for e, _ in g for x, _ in e[1]}))
+                    parts += tuple((("after", m, y), 1, 1) for y in marks if y != m)
+                    rule = ("all", parts)
+                got = SG.walk(self, door, pos, inv, pt, seq, [rule], self.max_wait)
+                if got is not None:
+                    got["aim"] = g
+                    got["tries"] = SG.EXPLORE_TRIES
+                    return got
+            if walked:                           # недостижимые (нет решения) не в счёт
+                budget -= 1
+            if budget <= 0:
+                return None
+        return None
+
+    def _aimed_rite(self, pos, inv, door, pt, guesses, tried, now, budget, base):
+        """Догадка шага 6.5 вместе с ритуалом: план поиском ритуала (до AIM_STEPS нажатий)."""
+        key = {g: (tried[g] + 1) * math.exp(self._aim_cost(pt, g)) * (self._aim_far(g, now) + AIM_WALK)
+               for g in guesses if tried[g] < AIM_SEEN and self._aim_far(g, now) <= AIM_STEPS}
+        for g in sorted(key, key=key.get):
+            xs = sorted({x for e, _ in g for x, _ in e[1]})
+            parts = tuple(((("prog", e, ("val",)), v, v)) for e, v in g) + tuple((("count", x, 3), 1, 3) for x in xs)
+            lm = self._landmarks(door, set(xs) | events_in(pt.rite))
+            got = SG.plan(self, pos, inv, door, pt, lm, self.max_wait, [("all", tuple(base) + parts)], max_steps=AIM_STEPS)
+            if got is not None:
+                got["aim"] = g
+                return got
+            budget -= 1
+            if budget <= 0:
+                return None
+        return None
+
+    @staticmethod
+    def _aim_tried(pt, marks, exprs, guesses):
+        """Сколько раз каждая догадка уже была верна у двери (все кнопки её выражений нажаты)
+        — всего и при каждой кнопке, нажатой последней. Разом, матрицами: догадок — сотни."""
+        hist = [ctx for _, _, ctx in pt.hist if ctx is not None]
+        tried, lastc = Counter(), Counter()
+        if not hist:
+            return tried, lastc
+        col = {x: j for j, x in enumerate(marks)}
+        cnt = np.array([[ctx.get("counts", {}).get(x, 0) for x in marks] for ctx in hist], dtype=np.int64)
+        lastm = np.array([max(range(len(marks)), key=lambda j: ctx["last"].get(marks[j], NEVER_SEEN)) for ctx in hist])
+        ix = {e: j for j, e in enumerate(exprs)}
+        coef = np.zeros((len(marks), len(exprs)), dtype=np.int64)
+        for e, j in ix.items():
+            for x, c in e[1]:
+                coef[col[x], j] = c
+        val = cnt @ coef
+        pressed = (cnt > 0).astype(np.int64) @ (coef != 0).astype(np.int64) == (coef != 0).sum(0)
+        for g in guesses:
+            hit = np.ones(len(hist), dtype=bool)
+            for e, v in g:
+                j = ix[e]
+                hit &= pressed[:, j] & (val[:, j] == v)
+            k = int(hit.sum())
+            if k:
+                tried[g] = k
+                for j, m in enumerate(marks):
+                    lastc[g, m] = int((hit & (lastm == j)).sum())
+        return tried, lastc
+
+    @staticmethod
+    def _aim_far(g, now):
+        """Оценка снизу, сколько нажатий до догадки g: нажать ненажатые, потом догнать
+        значение самым крупным шагом нужного знака."""
+        out = 0
+        for e, v in g:
+            lo = {x: max(now.get(x, 0), 1) for x, _ in e[1]}
+            out += sum(lo[x] - now.get(x, 0) for x in lo)
+            gap = v - sum(c * lo[x] for x, c in e[1])
+            step = max((abs(c) for _, c in e[1] if c * gap > 0), default=1)
+            out += -(-abs(gap) // step)
+        return out
+
+    @staticmethod
+    def _aim_cost(pt, g):
+        """Цена описания догадки (нат): второе равенство, второй уровень, величина значения."""
+        return sum(AIM_LEVEL * (pt._level(e) - 1) + AIM_VALUE * abs(v) for e, v in g) + AIM_AND * (len(g) - 1)
+
+    @staticmethod
+    def _aim_solve(g, now, last):
+        """Шаг 6.5: какие кнопки нажать (от счёта now), чтобы все равенства g были верны, а
+        каждая кнопка в них — нажата; меньше всего нажатий (всего не больше AIM_TOTAL).
+        last — последней (если она в выражениях — хотя бы раз; иначе — одно нажатие в
+        конце). Одно равенство — как размен монет (поиск в ширину по разнице); два — перебор
+        значения общей кнопки, остальные — из равенств. None — решения нет."""
+        marks = sorted({x for e, _ in g for x, _ in e[1]})
+        lo = {x: max(now.get(x, 0), 1) for x in marks}
+        if last in lo:
+            lo[last] = max(lo[last], now.get(last, 0) + 1)
+        cnt = CausalAgent._aim_fit(g, lo)
+        if cnt is None:
+            return None
+        seq = [x for x in marks if x != last for _ in range(cnt[x] - now.get(x, 0))]
+        if last is not None:
+            seq += [last] * (cnt.get(last, now.get(last, 0) + 1) - now.get(last, 0))
+        return seq if len(seq) <= AIM_TOTAL else None
+
+    @staticmethod
+    def _aim_fit(g, lo):
+        """Наименьший (по сумме прибавок) счёт cnt ≥ lo, при котором верны равенства g."""
+        if len(g) == 1:
+            (e, v), = g
+            return CausalAgent._aim_coins(dict(e[1]), v, lo)
+        (a, u), (b, w) = g
+        xa, xb = {x for x, _ in a[1]}, {x for x, _ in b[1]}
+        both = xa & xb
+        if not both:                             # независимые: каждое — отдельно
+            ca, cb = CausalAgent._aim_coins(dict(a[1]), u, lo), CausalAgent._aim_coins(dict(b[1]), w, lo)
+            return None if ca is None or cb is None else {**ca, **cb}
+        (z,) = both                              # общая кнопка (выражения из двух кнопок)
+        best = None
+        for vz in range(lo[z], lo[z] + AIM_TOTAL + 1):
+            cnt = {z: vz}
+            for e, v in ((a, u), (b, w)):
+                c = dict(e[1])
+                (y,) = set(c) - {z}
+                r = v - c[z] * vz
+                if r % c[y] or r // c[y] < lo[y]:
+                    break
+                cnt[y] = r // c[y]
+            else:
+                total = sum(cnt[x] - lo[x] for x in cnt)
+                if best is None or total < best[0]:
+                    best = (total, cnt)
+            if best is not None and vz - lo[z] > best[0]:
+                break                            # дальше — только дороже
+        return None if best is None else best[1]
+
+    @staticmethod
+    def _aim_coins(c, v, lo):
+        """Σ c·cnt = v, cnt ≥ lo, меньше всего прибавок: поиск в ширину по «сколько ещё
+        прибавить к сумме» (шаг — коэффициент одной кнопки)."""
+        gap = v - sum(k * lo[x] for x, k in c.items())
+        if gap == 0:
+            return dict(lo)
+        steps = [(k, x) for x, k in sorted(c.items())]
+        bound = abs(gap) + 2 * max(abs(k) for k in c.values())
+        seen, front = {0: None}, [0]
+        while front and gap not in seen:
+            nxt = []
+            for s in front:
+                for k, x in steps:
+                    t = s + k
+                    if abs(t) <= bound and t not in seen:
+                        seen[t] = (s, x)
+                        nxt.append(t)
+            front = nxt
+            if len(seen) > 4 * bound + 8:
+                break
+        if gap not in seen:
+            return None
+        cnt, s = dict(lo), gap
+        while s:
+            s, x = seen[s]
+            cnt[x] += 1
+        return cnt
 
     @staticmethod
     def _aim_order(e, to, now, last):

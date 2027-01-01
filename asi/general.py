@@ -38,24 +38,28 @@ HELDOUT = ("more2", "cover", "total", "near1")
 HELDOUT63 = ("same3", "double", "sumeq", "apart2")
 # отложенный набор шага 6.4 (записан до разработки «vary»)
 HELDOUT64 = ("onemore", "pair2", "balance", "within1")
+# отложенный набор шага 6.5 (записан до разработки)
+HELDOUT65 = ("twoone", "chain", "halfsum", "eqnot")
 NAMES = {"more": "больше, чем", "sum": "сумма нажатий", "distinct": "разные кнопки",
          "same": "поровну", "more2": "больше на 2", "cover": "не меньше суммы двух",
          "total": "всего не меньше 4", "near1": "разница ровно 1", "same3": "три поровну",
          "double": "вдвое больше", "sumeq": "X + Y = Z", "apart2": "разница не меньше 2",
          "onemore": "на одну больше", "pair2": "поровну, по 2", "balance": "X + Y = Z + 1",
-         "within1": "почти поровну"}
+         "within1": "почти поровну", "twoone": "X = 2·Y + 1", "chain": "X = Y + 1 = Z + 2",
+         "halfsum": "X + Y = 2·Z", "eqnot": "поровну, Z ни разу"}
 PARTNER = ("order", "after", "within", "phase", "count")   # обычная часть при новом законе
 
 
 def new_part(rng, kind):
-    if kind in ("cover", "same3", "sumeq", "balance"):   # три разные кнопки
+    if kind in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot"):   # три разные кнопки
         x, y, z = rng.sample(exam.MARKS, 3)
         return (kind, x, y, z)
     x, y = rng.sample(exam.MARKS, 2)             # (засев расходуется как в шаге 6.1)
     return {"more": ("more", x, y), "sum": ("sum", x, y, 3), "distinct": ("distinct", 2),
             "same": ("same", x, y), "more2": ("more2", x, y),
             "total": ("total", 4), "double": ("double", x, y), "apart2": ("apart2", x, y),
-            "onemore": ("onemore", x, y), "pair2": ("pair2", x, y), "within1": ("within1", x, y), "near1": ("near1", x, y)}[kind]
+            "onemore": ("onemore", x, y), "pair2": ("pair2", x, y), "within1": ("within1", x, y),
+            "twoone": ("twoone", x, y), "near1": ("near1", x, y)}[kind]
 
 
 
@@ -119,7 +123,7 @@ def report(res):
     for r in res:
         groups[r[1]].append(r)
         groups["все"].append(r)
-    for kind in (*NEW, *HELDOUT, *HELDOUT63, *HELDOUT64, "все"):
+    for kind in (*NEW, *HELDOUT, *HELDOUT63, *HELDOUT64, *HELDOUT65, "все"):
         g = groups.get(kind)
         if not g:
             continue
@@ -142,11 +146,12 @@ def main():
     ap.add_argument("--heldout", action="store_true", help="отложенный набор законов (шаг 6.2)")
     ap.add_argument("--heldout63", action="store_true", help="отложенный набор законов (шаг 6.3)")
     ap.add_argument("--heldout64", action="store_true", help="отложенный набор законов (шаг 6.4)")
+    ap.add_argument("--heldout65", action="store_true", help="отложенный набор законов (шаг 6.5)")
     ap.add_argument("knobs", nargs="*", help="ручки поверх improved.json")
     a = ap.parse_args()
     cfg = dict(json.loads(CONFIG.read_text())["config"], **_knobs(a.knobs))
     lo, hi = map(int, a.seeds.split(":"))
-    laws = HELDOUT64 if a.heldout64 else HELDOUT63 if a.heldout63 else HELDOUT if a.heldout else NEW
+    laws = HELDOUT65 if a.heldout65 else HELDOUT64 if a.heldout64 else HELDOUT63 if a.heldout63 else HELDOUT if a.heldout else NEW
     res = run(cfg, range(lo, hi), laws)
     if a.out:
         with open(a.out, "w") as f:

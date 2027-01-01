@@ -186,6 +186,14 @@ def rule_text(rule, names=TYPE_NAMES):
             return f"«{names[q[1]]}» и «{names[q[2]]}» вместе нажаты на одну больше, чем «{names[q[3]]}», после прохода"
         if k == "within1":
             return f"«{names[q[1]]}» и «{names[q[2]]}» нажаты почти поровну (разница не больше 1) после прохода"
+        if k == "twoone":                        # шаг 6.5: отложенный набор
+            return f"«{names[q[1]]}» нажата на одну больше, чем вдвое «{names[q[2]]}», после прохода"
+        if k == "chain":
+            return f"«{names[q[1]]}» на одну больше «{names[q[2]]}», а та — на одну больше «{names[q[3]]}», после прохода"
+        if k == "halfsum":
+            return f"«{names[q[1]]}» и «{names[q[2]]}» вместе — вдвое «{names[q[3]]}», после прохода"
+        if k == "eqnot":
+            return f"«{names[q[1]]}» и «{names[q[2]]}» нажаты поровну, а «{names[q[3]]}» — ни разу, после прохода"
         if k == "or":
             return " ИЛИ ".join("(" + " И ".join(one(p) for p in b) + ")" for b in q[1:])
         return "НЕ " + one(q[1])
@@ -224,11 +232,11 @@ def _marks(q):
         return {m for p in flat([q]) for m in _marks(p)}
     if q[0] in ("order", "within", "count", "odd"):
         return {q[1]}
-    if q[0] in ("after", "gap", "more", "sum", "same", "more2", "near1", "double", "apart2", "onemore", "pair2", "within1"):
+    if q[0] in ("after", "gap", "more", "sum", "same", "more2", "near1", "double", "apart2", "onemore", "pair2", "within1", "twoone"):
         return {q[1], q[2]}
     if q[0] in ("distinct", "total"):           # шаги 6.1–6.2: любые кнопки
         return set(MARKS)
-    if q[0] in ("cover", "same3", "sumeq", "balance"):
+    if q[0] in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot"):
         return {q[1], q[2], q[3]}
     return set()
 
