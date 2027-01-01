@@ -43,6 +43,7 @@ def _situations(fails):
     except (TypeError, ValueError, OverflowError):   # ключи не числа и т. п. — на Python
         return None
 VERIFY_WINDOW = 20              # сколько попыток новичок (проверка перемены) соревнуется
+ARCHIVE = 20                    # шаг 6.6: сколько проходов помнить сквозь смену модели
 WET = 10                        # застой (шаг 4.64): сколько раз дверь должна была пустить, чтобы знание было
 
 
@@ -152,7 +153,7 @@ class Passability:
                  surprise=0.0, periods=0, events=False, context=None, compose=False, clean=False,
                  grammar=False, invent=False, grow=False, recall=(), verify=0.0, fit=False,
                  binarize=False, ritual=False, bounds=0, humble=False, tolerant=False, firstpass=False,
-                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, arith=0):
+                 sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, arith=0, calm=0.0):
         self.decay, self.plausible, self.no_data = decay, plausible, no_data
         # arith (шаг 6.2): кирпичи — выражения над счётом нажатий (Σ ±n(x), сколько кнопок
         # нажато), а не готовые виды частей; изобретение (1) и ритуал (2) собирают из них части сами
@@ -244,6 +245,12 @@ class Passability:
         # подряд там бывают после 1–9 проходов — это учёба, сброс стирал бы выученное; после
         # настоящей смены на уровне 16 — после 10–44). dry — отказов подряд, wet — проходов
         self.stuck, self.dry, self.wet = stuck, 0, 0
+        # calm (шаг 6.6): застой — довод за смену правила, только если модель ждала проходов:
+        # Σ −ln(1 − p) по отказам серии не меньше calm нат. У двери, что пускает редко,
+        # 40 отказов — обычное дело, и знание из считанных проходов стиралось раз за разом
+        self.calm, self.dry_nats = calm, 0.0
+        # и память проходов (шаг 6.6), что переживает смену модели: t -> (в руках, ctx)
+        self.archive = {}
         # наращивание: лучшая склейка ещё ошибается — ищу к ней ещё одну часть
         self.grow = grow
         # гипотезы о времени (как в ядре-предсказателе: циклы и сдвиги): «зависит от фазы
@@ -656,17 +663,35 @@ class Passability:
         fails = [(inv, ctx) for inv, moved, ctx in self.hist if not moved and self._inside(parts, inv, ctx)]
         if len(fails) < least:
             return []
-        cands = []
+        cands, eqs = [], []
+        exact = [(inv, ctx) for inv, ctx in pos if ctx["last"].get(ctx.get("me"), NEVER) > NEVER]
+        if self.calm:
+            # шаг 6.6: равенство — и по прежним проходам из памяти (смена модели у двери, что
+            # пускает редко, чаще ложная). В сам ритуал они не идут: после настоящей смены
+            # правила они его сбивали (уровень 16, знание к шагу 2000 — 16/48, p < 0.001)
+            have = {ctx["t"] for _, ctx in exact}
+            exact += [(inv, ctx) for t, (inv, ctx) in sorted(self.archive.items())
+                      if t not in have and ctx["last"].get(ctx.get("me"), NEVER) > NEVER]
         for e in self._exprs(marks, self.arith & 4):
             a = ("prog", e, ("val",))
             vs = [self._cond(a, inv, ctx) for inv, ctx in pos]
             size = len(e[1]) + 10 * (self._level(e) - 1)  # при равенстве — проще
             cands += [(size, (a, min(vs), BIG)), (size, (a, -BIG, max(vs)))]
+            if self.calm and len(exact) >= 2:
+                # шаг 6.6: во всех проходах значение одно — равенство; довод за него сильнее
+                # (такое значение у попытки наугад редко), чем за каждую границу порознь.
+                # Только проходы с точным счётом (был прежний проход: до первого счёт агента
+                # — лишь с тех пор, как он видит дверь)
+                ev = {self._cond(a, inv, ctx) for inv, ctx in exact}
+                if len(ev) == 1:
+                    v, = ev
+                    eqs.append((size, (a, v, v)))
         if not cands:                                    # меньше двух кнопок — выражений нет
             return []
         n1 = sum(1 for size, _ in cands if size < 10)
         # шаг 6.5: граница второго уровня — ещё ln (их числа) нат доказательства
         need = {1: ARITH_EVIDENCE + math.log(n1), 2: ARITH_EVIDENCE + math.log(n1) + math.log(max(1, len(cands) - n1))}
+        cands += eqs                                     # (их не больше, чем выражений)
         tries = [(inv, ctx) for inv, _, ctx in self.hist if self._inside(parts, inv, ctx)]
         out = []
         for _ in range(most):
@@ -675,8 +700,12 @@ class Passability:
                 cut = sum(not self._inside([part], inv, ctx) for inv, ctx in fails)
                 if cut < least:
                     continue
-                q = sum(self._inside([part], inv, ctx) for inv, ctx in tries) / max(1, len(tries))
-                if not 0.0 < q < 1.0 or -len(pos) * math.log(q) < need[1 + (size >= 10)]:
+                k = sum(self._inside([part], inv, ctx) for inv, ctx in tries)
+                if part[1] == part[2]:           # шаг 6.6: равенство — по точным проходам;
+                    m, q = len(exact), (k + 0.5) / (len(tries) + 1)   # «ни разу в отказах» — не 0
+                else:
+                    m, q = len(pos), k / max(1, len(tries))
+                if not 0.0 < q < 1.0 or -m * math.log(q) < need[1 + (size >= 10)]:
                     continue
                 key = (cut, -size)
                 if best is None or key > best[0]:
@@ -1208,7 +1237,7 @@ class Passability:
         return False
 
     _KEEP = ("surprise", "track_info", "resets", "expected_bits", "realized_bits", "changes", "alarm",
-             "stuck", "dry", "wet")
+             "stuck", "dry", "wet", "archive")
 
     def _become(self, other):
         """Занять место новичка, сохранив свои счётчики."""
@@ -1323,14 +1352,24 @@ class Passability:
                 self.hyps = {name: self._fresh() for name in self.hyps}
                 self.timed = False
         if moved:
-            self.dry, self.wet = 0, self.wet + 1
+            self.dry, self.wet, self.dry_nats = 0, self.wet + 1, 0.0
+            if self.calm and ctx is not None:
+                self.archive[ctx["t"]] = (inv, ctx)
+                while len(self.archive) > ARCHIVE:
+                    del self.archive[min(self.archive)]
         elif self.wet:
             self.dry += 1
-            if self.stuck and self.dry >= self.stuck and self.wet >= WET and self.verify:
+            if self.calm:
+                q = min(self.predict(inv, ctx=ctx)[0], 1 - 1e-9)
+                self.dry_nats -= math.log(1 - q)
+            if self.stuck and self.dry >= self.stuck and self.wet >= WET and self.verify and (
+                    not self.calm or self.dry_nats >= self.calm):
                 self._become(self._newcomer()["model"])
                 self.rival = None
                 self.changes += 1
-                self.dry = 0
+                self.dry, self.dry_nats = 0, 0.0
+                if self.calm:                    # шаг 6.6: застой по доводу — смена настоящая:
+                    self.archive = {}            # прежние проходы не в счёт
         if self.rival is not None and not born and self._judge(inv, moved, ctx, fresh):
             return
         self.hist.append((inv, moved, ctx))

@@ -148,7 +148,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, calm=0.0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -172,7 +172,7 @@ class CausalAgent:
                     return Passability(decay, plausible, no_data, forget, clock=lambda: agent.now,
                                        surprise=surprise, periods=periods, events=events,
                                        compose=compose, clean=clean, grammar=grammar, invent=invent,
-                                       grow=grow, recall=forms, verify=verify, humble=humble, tolerant=tolerant, firstpass=firstpass, sfirst=sfirst, alarm=alarm, window=window, judge=judge, stuck=stuck, ways=ways, tievote=tievote, arith=arith, fit=fit, binarize=binarize, ritual=ritual, bounds=bounds,
+                                       grow=grow, recall=forms, verify=verify, humble=humble, tolerant=tolerant, firstpass=firstpass, sfirst=sfirst, alarm=alarm, window=window, judge=judge, stuck=stuck, ways=ways, tievote=tievote, arith=arith, calm=calm, fit=fit, binarize=binarize, ritual=ritual, bounds=bounds,
                                        context=lambda: agent._context(t), **extra)
                 # dual (шаги 4.72–4.73): смелое — в теории; план — по привычке, вера — лучшей по ходу
                 m = Dual(make(), make(**bold)) if dual else make(**bold)
