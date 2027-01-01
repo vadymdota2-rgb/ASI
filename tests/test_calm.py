@@ -65,5 +65,37 @@ class TestCalm(unittest.TestCase):
             self.assertEqual(pt.changes, ch + reset)
 
 
+    def test_tier_off_same(self):
+        """tier=0 — широкие догадки как в шаге 6.5 (действие в действие)."""
+        seed = 9058
+        rule = general.rules(seed, general.HELDOUT65)[1]
+        acts = []
+        for cfg in (dict(CFG, arith=7, virgin=100), dict(CFG, arith=7, virgin=100, tier=0)):
+            a, out = CausalAgent(seed=seed, **cfg), []
+            live(a, general.world(seed, rule), 1500, lambda t, o, x, n: out.append(x))
+            acts.append(out)
+        self.assertEqual(acts[0], acts[1])
+
+    def test_tier_narrow_first(self):
+        """С tier=3 два раза из трёх — узкий перебор; широкий — без одиночных догадок уровня 1."""
+        a = CausalAgent(seed=1, **dict(CFG, arith=7, tier=3))
+        calls = []
+        a._aimed_wide = lambda *x, **k: calls.append("wide")
+        orig = CausalAgent._aimed
+
+        def spy(self, *x, narrow=False, **k):
+            if narrow:
+                calls.append("narrow")
+                return None
+            return orig(self, *x, narrow=narrow, **k)
+        from unittest import mock
+        pt = Passability(arith=7)
+        pt.marks = {11, 17}
+        with mock.patch.object(CausalAgent, "_aimed", spy):
+            for _ in range(3):
+                a._aimed((0, 0), frozenset(), RIDDLE, pt)
+        self.assertEqual(calls, ["narrow", "wide", "narrow", "wide", "wide"])
+
+
 if __name__ == "__main__":
     unittest.main()

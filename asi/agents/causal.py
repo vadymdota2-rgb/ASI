@@ -148,7 +148,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, calm=0.0, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, calm=0.0, tier=0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -238,6 +238,9 @@ class CausalAgent:
         self.subgoals, self.macro, self.macro_next, self.macro_bad = subgoals, None, 0, {}
         self.trials = trials
         self.passes = Counter()                 # дверь -> проходов за всю жизнь (6.4)
+        self.aim_wgoal = {}                     # то же для широких догадок (6.5)
+        self.aim_calls = Counter()              # дверь -> сколько раз звали опыт-догадку (6.6b)
+        self.tier = tier                        # шаг 6.6b: широкие догадки — каждый tier-й раз
         self.aim_goal = {}                      # дверь -> (значение, выражение): далёкая догадка (6.4)
         self.virgin = virgin                    # шаг 6.5: порог опытов-догадок у двери, что не пускала
         self.vary = vary                        # шаг 6.4: догадка при разной последней кнопке; опыты и сытым
@@ -507,7 +510,7 @@ class CausalAgent:
                 return True
         return False
 
-    def _aimed(self, pos, inv, door, pt, base=(), budget=AIM_PLANS):
+    def _aimed(self, pos, inv, door, pt, base=(), budget=AIM_PLANS, narrow=False):
         """Шаг 6.3: опыт-проверка догадки. Догадки — выражения над счётом (шаг 6.2) в
         значениях, каких у этой двери ещё не было ни разу при нажатых всех кнопках
         выражения («X − Y = 0», «X + Y − Z = 1»): от простых к длинным, от малых значений к
@@ -521,7 +524,17 @@ class CausalAgent:
         if not exprs:
             return None
         vary = self.vary and not base
-        if self.vary and getattr(pt, "arith", 0) & 4:
+        if self.vary and getattr(pt, "arith", 0) & 4 and not narrow:
+            if self.tier:
+                # шаг 6.6b: узкие догадки (шаг 6.4) — первыми, широкие — каждый tier-й раз
+                # или когда узкие ничего не дали: время — по цене описания (как у Левина).
+                # Иначе широкий перебор размывал время и там, где хватало узкого
+                # (шаг 6.6: «X = Y + 2» — 18 → 15)
+                self.aim_calls[door] += 1
+                if self.aim_calls[door] % self.tier:
+                    got = self._aimed(pos, inv, door, pt, base, budget, narrow=True)
+                    if got is not None:
+                        return got
             return self._aimed_wide(pos, inv, door, pt, marks, budget, base)
         tried, lastc = Counter(), Counter()
         for i, moved, ctx in pt.hist:
@@ -595,14 +608,15 @@ class CausalAgent:
         вместе с ним) — план тем же поиском, что для ритуала (после прохода счёт мал)."""
         one = [e for e in pt._exprs(marks, True) if e[0] == "lin"]
         two = [e for e in one if len(e[1]) == 2 and pt._level(e) == 1]
-        guesses = [((e, v),) for e in one for v in AIM_VALUES]
+        # с tier (шаг 6.6b) одиночные догадки первого уровня — дело узкого перебора
+        guesses = [((e, v),) for e in one for v in AIM_VALUES if not (self.tier and pt._level(e) == 1)]
         guesses += [((a, u), (b, w)) for i, a in enumerate(two) for b in two[i + 1:]
                     if {x for x, _ in a[1]} != {x for x, _ in b[1]} for u in AIM_PAIR for w in AIM_PAIR]
         tried, lastc = self._aim_tried(pt, marks, one, guesses)
         now = self._context(door).get("counts", {})
         if base:
             return self._aimed_rite(pos, inv, door, pt, guesses, tried, now, budget, base)
-        goal = self.aim_goal.get(door)
+        goal = self.aim_wgoal.get(door)
         # Левин: и время проверки — цена (сколько нажатий до неё; без этого далёкая догадка
         # тянулась десятком заходов, а ближние ждали)
         key = {g: (tried[g] + 1) * math.exp(self._aim_cost(pt, g)) * (self._aim_far(g, now) + AIM_WALK)
@@ -623,7 +637,7 @@ class CausalAgent:
                     if goal is not None and goal != g:
                         continue                 # начатая далёкая — до конца
                     seq = seq[:AIM_STEPS]
-                self.aim_goal[door] = g if far else None
+                self.aim_wgoal[door] = g if far else None
                 if far:
                     rule = ("all", ())           # промежуточная серия: к двери как есть
                 else:
