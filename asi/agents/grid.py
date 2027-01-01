@@ -181,6 +181,19 @@ class GridEnv:
         if kind == "diff2":                      # X = Y + 2, Y хоть раз
             c = self.presses if door == RIDDLE else self.presses2
             return c[q[1]] == c[q[2]] + 2 and c[q[2]] >= 1
+        # шаг 6.7: отложенный набор — записан до разработки и при ней не использовался
+        if kind == "diff3":                      # X = Y + 3, Y хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] + 3 and c[q[2]] >= 1
+        if kind == "trisum":                     # X = Y + Z + 1, Y и Z хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] + c[q[3]] + 1 and c[q[2]] >= 1 and c[q[3]] >= 1
+        if kind == "twomore":                    # 2·X = Y + 2, X хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return 2 * c[q[1]] == c[q[2]] + 2 and c[q[1]] >= 1
+        if kind == "eqthree":                    # X = Y ≥ 1, Z = Y + 1
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] >= 1 and c[q[3]] == c[q[2]] + 1
         if kind == "not":
             return not self._holds(q[1], door)
         if kind == "or":                         # шаг 4.67: хоть одна ветвь — все её части

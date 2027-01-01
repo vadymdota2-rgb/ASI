@@ -42,6 +42,8 @@ HELDOUT64 = ("onemore", "pair2", "balance", "within1")
 HELDOUT65 = ("twoone", "chain", "halfsum", "eqnot")
 # отложенный набор шага 6.6 (записан до разработки)
 HELDOUT66 = ("minus1", "sum3", "eqpair", "diff2")
+# отложенный набор шага 6.7 (записан до разработки)
+HELDOUT67 = ("diff3", "trisum", "twomore", "eqthree")
 NAMES = {"more": "больше, чем", "sum": "сумма нажатий", "distinct": "разные кнопки",
          "same": "поровну", "more2": "больше на 2", "cover": "не меньше суммы двух",
          "total": "всего не меньше 4", "near1": "разница ровно 1", "same3": "три поровну",
@@ -49,12 +51,13 @@ NAMES = {"more": "больше, чем", "sum": "сумма нажатий", "di
          "onemore": "на одну больше", "pair2": "поровну, по 2", "balance": "X + Y = Z + 1",
          "within1": "почти поровну", "twoone": "X = 2·Y + 1", "chain": "X = Y + 1 = Z + 2",
          "halfsum": "X + Y = 2·Z", "eqnot": "поровну, Z ни разу", "minus1": "2·Y = X + 1",
-         "sum3": "X + Y = Z + 2", "eqpair": "X = Y, Z = X + 2", "diff2": "X = Y + 2"}
+         "sum3": "X + Y = Z + 2", "eqpair": "X = Y, Z = X + 2", "diff2": "X = Y + 2",
+         "diff3": "X = Y + 3", "trisum": "X = Y + Z + 1", "twomore": "2·X = Y + 2", "eqthree": "X = Y, Z = Y + 1"}
 PARTNER = ("order", "after", "within", "phase", "count")   # обычная часть при новом законе
 
 
 def new_part(rng, kind):
-    if kind in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot", "sum3", "eqpair"):   # три разные кнопки
+    if kind in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot", "sum3", "eqpair", "trisum", "eqthree"):   # три разные кнопки
         x, y, z = rng.sample(exam.MARKS, 3)
         return (kind, x, y, z)
     x, y = rng.sample(exam.MARKS, 2)             # (засев расходуется как в шаге 6.1)
@@ -62,7 +65,8 @@ def new_part(rng, kind):
             "same": ("same", x, y), "more2": ("more2", x, y),
             "total": ("total", 4), "double": ("double", x, y), "apart2": ("apart2", x, y),
             "onemore": ("onemore", x, y), "pair2": ("pair2", x, y), "within1": ("within1", x, y),
-            "twoone": ("twoone", x, y), "minus1": ("minus1", x, y), "diff2": ("diff2", x, y), "near1": ("near1", x, y)}[kind]
+            "twoone": ("twoone", x, y), "minus1": ("minus1", x, y), "diff2": ("diff2", x, y),
+            "diff3": ("diff3", x, y), "twomore": ("twomore", x, y), "near1": ("near1", x, y)}[kind]
 
 
 
@@ -126,7 +130,7 @@ def report(res):
     for r in res:
         groups[r[1]].append(r)
         groups["все"].append(r)
-    for kind in (*NEW, *HELDOUT, *HELDOUT63, *HELDOUT64, *HELDOUT65, *HELDOUT66, "все"):
+    for kind in (*NEW, *HELDOUT, *HELDOUT63, *HELDOUT64, *HELDOUT65, *HELDOUT66, *HELDOUT67, "все"):
         g = groups.get(kind)
         if not g:
             continue
@@ -151,11 +155,12 @@ def main():
     ap.add_argument("--heldout64", action="store_true", help="отложенный набор законов (шаг 6.4)")
     ap.add_argument("--heldout65", action="store_true", help="отложенный набор законов (шаг 6.5)")
     ap.add_argument("--heldout66", action="store_true", help="отложенный набор законов (шаг 6.6)")
+    ap.add_argument("--heldout67", action="store_true", help="отложенный набор законов (шаг 6.7)")
     ap.add_argument("knobs", nargs="*", help="ручки поверх improved.json")
     a = ap.parse_args()
     cfg = dict(json.loads(CONFIG.read_text())["config"], **_knobs(a.knobs))
     lo, hi = map(int, a.seeds.split(":"))
-    laws = HELDOUT66 if a.heldout66 else HELDOUT65 if a.heldout65 else HELDOUT64 if a.heldout64 else HELDOUT63 if a.heldout63 else HELDOUT if a.heldout else NEW
+    laws = HELDOUT67 if a.heldout67 else HELDOUT66 if a.heldout66 else HELDOUT65 if a.heldout65 else HELDOUT64 if a.heldout64 else HELDOUT63 if a.heldout63 else HELDOUT if a.heldout else NEW
     res = run(cfg, range(lo, hi), laws)
     if a.out:
         with open(a.out, "w") as f:
