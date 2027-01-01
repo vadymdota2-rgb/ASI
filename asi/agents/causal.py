@@ -101,6 +101,9 @@ AIM_PLANS = 6           # шаг 6.3: сколько догадок провер
 AIM_VALUES = (0, 1, -1, 2, -2)   # и в каких значениях выражения — от малых
 AIM_STEPS = 12          # и сколько нажатий в таком плане (догнать отставший счёт)
 AIM_FAILS = 3           # отказов при верном ритуале — в нём чего-то не хватает
+AIM_RATE = 0.1          # шаг 6.4: «пускает редко» — проходов меньше этой доли попыток
+AIM_PASSES = 5          # шаг 6.4: дверь «не поддаётся» — проходов меньше стольких
+NEVER_SEEN = -10**9
 AIM_SEEN = 4            # догадку уже проверяли: столько попыток с нею у двери
 RARE_SEEN = 100          # «тип редок» (2 клетки) — только когда видел столько клеток (4.48)
 
@@ -139,7 +142,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -228,6 +231,9 @@ class CausalAgent:
         # trials (шаг 4.42): дверь ни разу не пустила — опыт: серия нажатий, какой ещё не было
         self.subgoals, self.macro, self.macro_next, self.macro_bad = subgoals, None, 0, {}
         self.trials = trials
+        self.passes = Counter()                 # дверь -> проходов за всю жизнь (6.4)
+        self.aim_goal = {}                      # дверь -> (значение, выражение): далёкая догадка (6.4)
+        self.vary = vary                        # шаг 6.4: догадка при разной последней кнопке; опыты и сытым
         self.aim = aim                          # шаг 6.3: опыт, нацеленный на непонятое — после стольких попыток
         self.unknown = unknown                  # ценность неизвестного (шаг 4.48), см. _cell_bits
         # analogy (шаг 4.50): другая дверь этой жизни уже оказалась загадкой во времени и
@@ -323,7 +329,7 @@ class CausalAgent:
             return None
         fed = self.now - self.last_food < SUBGOAL_HUNGER
         # сытым — только опыты у дверей-аналогий, что ещё ни разу не пустили
-        only = {t for t in self.analog if True not in self.outcomes[t]} if fed else None
+        only = self._sated_doors() if fed else None
         if fed and not only:
             return self._other(pos, inv) if self.other else None
         self.macro_next = self.now + SUBGOAL_EVERY
@@ -459,10 +465,25 @@ class CausalAgent:
             return a
         return None
 
+    def _sated_doors(self):
+        """Двери для опытов сытого агента: аналогии, что ещё ни разу не пустили (шаг 4.50), и
+        (шаг 6.4, vary) дверь, что давно не поддаётся — aim попыток, проходов меньше
+        AIM_PASSES за всю жизнь (не по истории модели: после смены правила она пуста, и на
+        уровне 16 такие опыты отнимали время у учёбы новому правилу — знание к шагу 2000
+        ниже, 0/8, p = 0.008): иначе там, где еда есть и без двери, опытов не было вовсе."""
+        only = {t for t in self.analog if True not in self.outcomes[t]}
+        if self.vary:
+            only |= {t for t in self.pass_ if self._aim_on(t) and self.passes[t] < AIM_PASSES}
+        return only
+
     def _aim_on(self, t):
         """Шаг 6.3: опыты-догадки — только у двери, что давно не поддаётся: не меньше aim
         попыток (раньше они отнимали место у обычных опытов: на уровне 13 знание к шагу 500
-        было ниже, p = 0.001)."""
+        было ниже, p = 0.001). С vary (шаг 6.4) — и только где дверь пускает редко: на
+        уровне 16 после смены правила настойчивые догадки отнимали время у учёбы (знание к
+        шагу 2000 ниже, 0/7, p = 0.016)."""
+        if self.vary:                            # шаг 6.4: и пускает редко — меньше AIM_RATE попыток
+            return self.aim and self.n[t] >= self.aim and self.passes[t] < AIM_RATE * self.n[t]
         return self.aim and self.n[t] >= self.aim
 
     def _aim_due(self, pt):
@@ -489,38 +510,95 @@ class CausalAgent:
         exprs = [e for e in pt._exprs(marks) if e[0] == "lin"]
         if not exprs:
             return None
-        tried = Counter()
+        vary = self.vary and not base
+        tried, lastc = Counter(), Counter()
         for i, moved, ctx in pt.hist:
             if ctx is None:
                 continue
             cn = ctx.get("counts", {})
+            last = max(marks, key=lambda m: ctx["last"].get(m, NEVER_SEEN)) if vary else None
             for e in exprs:
                 if all(cn.get(x, 0) > 0 for x, _ in e[1]):
-                    tried[e, sum(c * cn.get(x, 0) for x, c in e[1])] += 1
+                    v = sum(c * cn.get(x, 0) for x, c in e[1])
+                    tried[e, v] += 1
+                    lastc[e, v, last] += 1
         now = self._context(door).get("counts", {})
-        for v in AIM_VALUES:
-            for e in exprs:
-                if tried[e, v] >= AIM_SEEN:
+        cands = [(v, e) for v in AIM_VALUES for e in exprs]
+        if vary:                                 # шаг 6.4: сначала те, что пробовали реже всего
+            cands.sort(key=lambda c: tried[c[1], c[0]])
+        goal = self.aim_goal.get(door) if vary else None
+        if goal is not None and goal in cands:   # шаг 6.4: начатая далёкая догадка — первой
+            cands.remove(goal)
+            cands.insert(0, goal)
+        for v, e in cands:
+            if True:
+                if (all(lastc[e, v, m] >= AIM_SEEN for m in marks) if vary else tried[e, v] >= AIM_SEEN):
                     continue
-                # нажатие меняет выражение на ±1: дальше AIM_STEPS — не достать, и пробовать
-                # не на что (иначе такие догадки съедали весь budget)
-                if abs(v - sum(c * now.get(x, 0) for x, c in e[1])) > AIM_STEPS:
+                # нажатие меняет выражение на ±1: дальше AIM_STEPS за один план не достать.
+                # Шаг 6.4 (vary): идти к ней по частям — план до промежуточного значения, и
+                # догадка помнится целью двери, пока её не проверят; без vary — пропустить
+                cur = sum(c * now.get(x, 0) for x, c in e[1])
+                if abs(v - cur) > AIM_STEPS and not (vary and (goal is None or goal == (v, e))):
                     continue
-                guess = ((("prog", e, ("val",)), v, v),) + tuple((("count", x, 3), 1, 3) for x, _ in e[1])
-                # кнопки — выражения (и ритуала, если он с догадкой): до AIM_STEPS нажатий
-                # (догнать счёт), а лишние кнопки не множат перебор
-                lm = self._landmarks(door, {x for x, _ in e[1]} | (events_in(pt.rite) if base else set()))
-                got = SG.plan(self, pos, inv, door, pt, lm, self.max_wait, [("all", tuple(base) + guess)],
-                              max_steps=AIM_STEPS)
-                if got is not None:
-                    got["aim"] = (e, v)
-                    if not base:
-                        got["tries"] = SG.EXPLORE_TRIES     # как опыт: толкнуть несколько раз (фаза)
-                    return got
-                budget -= 1
+                to = v if abs(v - cur) <= AIM_STEPS else cur + (AIM_STEPS if v > cur else -AIM_STEPS)
+                if vary:
+                    self.aim_goal[door] = (v, e) if to != v else None
+                guess = ((("prog", e, ("val",)), to, to),) + tuple((("count", x, 3), 1, 3) for x, _ in e[1])
+                # шаг 6.4 (vary): догадка верна — а прочее неизвестно (правило — «И»). Каждый раз
+                # другая кнопка нажата последней (порядок, «давно ли», «после прохода» — разные),
+                # начиная с той, при которой догадку пробовали реже всего
+                lasts = sorted((m for m in marks if lastc[e, v, m] < AIM_SEEN), key=lambda m: (lastc[e, v, m], m)) if vary else [None]
+                for m in lasts:
+                    extra = () if m is None else tuple((("after", m, y), 1, 1) for y in marks if y != m)
+                    # кнопки — выражения (и ритуала, если он с догадкой): до AIM_STEPS нажатий
+                    # (догнать счёт), а лишние кнопки не множат перебор
+                    lm = self._landmarks(door, {x for x, _ in e[1]} | ({m} if m is not None else set())
+                                         | (events_in(pt.rite) if base else set()))
+                    rule = ("all", tuple(base) + guess + extra)
+                    if vary:                     # шаг 6.4: серия строится прямо (перебор тонул)
+                        order = self._aim_order(e, to, now, m)
+                        got = SG.walk(self, door, pos, inv, pt, order, [rule], self.max_wait) if order else None
+                    else:
+                        got = SG.plan(self, pos, inv, door, pt, lm, self.max_wait, [rule], max_steps=AIM_STEPS)
+                    if got is not None:
+                        got["aim"] = (e, v)
+                        if not base:
+                            got["tries"] = SG.EXPLORE_TRIES     # как опыт: толкнуть несколько раз (фаза)
+                        return got
+                    if not vary:
+                        budget -= 1
+                if vary:
+                    budget -= 1                  # шаг 6.4: счёт — по догадкам, не по вариантам
                 if budget <= 0:
                     return None
         return None
+
+    @staticmethod
+    def _aim_order(e, to, now, last):
+        """Шаг 6.4: какие кнопки нажать, чтобы выражение e стало to: каждую его кнопку, что
+        ещё не нажата, — раз; потом кнопку с нужным знаком — сколько не хватает; last (если
+        дана) — последней. None — не выйти (last в выражении, а нажимать её незачем)."""
+        cn = dict(now)
+        order = []
+        for x, _ in e[1]:
+            if cn.get(x, 0) <= 0:
+                order.append(x)
+                cn[x] = 1
+        gap = to - sum(c * cn.get(x, 0) for x, c in e[1])
+        if gap:
+            b = next((x for x, c in e[1] if c * gap > 0), None)
+            if b is None:
+                return None
+            order += [b] * abs(gap)
+        if last is not None:
+            if last in order:                    # её нажатие и так нужно — сделать последним
+                order.remove(last)
+                order.append(last)
+            elif any(x == last for x, _ in e[1]):
+                return None
+            else:
+                order.append(last)
+        return order if len(order) <= AIM_STEPS + 3 else None
 
     @staticmethod
     def _plan_predict(pt, inv):
@@ -1017,6 +1095,7 @@ class CausalAgent:
             self.lose[t][i] += 1
         if moved and t not in self.first_pass:
             self.first_pass[t] = self.now
+        self.passes[t] += moved                  # шаг 6.4: проходов за всю жизнь
         m = self.macro
         trial = m is not None and m.get("done") and m["type"] == t and m.get("other", False)
         if m is not None and m.get("done") and m["type"] == t:

@@ -42,5 +42,35 @@ class TestGeneral(unittest.TestCase):
         self.assertEqual(set(kinds), set(general.NEW))
 
 
+    def test_heldout_sets(self):
+        """Отложенные наборы 6.2–6.4: виды по кругу, правило с кнопками на карте, текст есть."""
+        for laws in (general.HELDOUT, general.HELDOUT63, general.HELDOUT64):
+            kinds = Counter()
+            for s in range(8000, 8008):
+                kind, new, ctrl = general.rules(s, laws)
+                kinds[kind] += 1
+                env = general.world(s, new)
+                on_map = {c for row in env.grid for c in row}
+                self.assertTrue({m for q in new for m in exam._marks(q)} <= on_map)
+                self.assertNotIn("None", exam.rule_text(new))
+            self.assertEqual(set(kinds), set(laws))
+
+    def test_heldout64_parts(self):
+        """Законы шага 6.4: на одну больше, поровну по 2, X + Y = Z + 1, почти поровну."""
+        e = GridEnv(0, 8)
+        e.presses = Counter({BUTTON: 3, BUTTON2: 2})
+        self.assertTrue(e._holds(("onemore", BUTTON, BUTTON2)))
+        self.assertFalse(e._holds(("onemore", BUTTON2, BUTTON)))
+        self.assertFalse(e._holds(("pair2", BUTTON, BUTTON2)))
+        self.assertTrue(e._holds(("within1", BUTTON, BUTTON2)))
+        self.assertFalse(e._holds(("balance", BUTTON, BUTTON2, BUTTON3)))
+        e.presses[BUTTON3] = 4
+        self.assertTrue(e._holds(("balance", BUTTON, BUTTON2, BUTTON3)))
+        e.presses[BUTTON] = 2
+        self.assertTrue(e._holds(("pair2", BUTTON, BUTTON2)))
+        e.presses[BUTTON] = 0
+        self.assertFalse(e._holds(("within1", BUTTON, BUTTON2)))     # обе хоть раз
+
+
 if __name__ == "__main__":
     unittest.main()

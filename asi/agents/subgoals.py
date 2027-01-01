@@ -345,6 +345,38 @@ def explore(agent, pos, inv, door, pt, marks, rng, draws=EXPLORE_DRAWS, bits=Fal
     return best and best[1]
 
 
+def walk(agent, door, pos, inv, pt, order, rules, max_wait):
+    """Шаг 6.4: серия нажатий order (типы по порядку; та же кнопка снова — сойти и вернуться),
+    потом ближайшая дверь; ожидание у неё — до max_wait, пока не верно одно из rules.
+    План как у plan(), или None (не дойти, или правила не верны)."""
+    mp = agent.map
+    d = Paths(mp, getattr(agent, "paths", None))
+    cells = landmarks(mp, d, pos, set(order))
+    doors = [p for p, t in mp.items() if t == door]
+    at, k, seq = pos, 0, []
+    for x in order:
+        if seq and seq[-1][0] == x:
+            g, c = (2, at) if step_off(mp, at) is not None else (None, None)
+        else:
+            opts = [o for o in ((d(at, c), c) for c in cells.get(x, ())) if o[0] is not None]
+            g, c = min(opts) if opts else (None, None)
+        if g is None:
+            return None
+        k += g
+        seq.append((x, c, k))
+        at = c
+    ends = [e for e in ((d(at, p), p) for p in doors) if e[0] is not None]
+    if not ends:
+        return None
+    g, p = min(ends)
+    ctx = arrive(agent, door, seq, k + g)
+    for w in range(max_wait + 1):
+        ctx["t"] = agent.now + k + g + w - 1
+        if any(pt._cond(r, inv, ctx) is True for r in rules):
+            return {"way": [c for _, c, _ in seq], "door": p, "wait": w, "len": k + g + w}
+    return None
+
+
 def _near(c):
     return [(c[0] + dx, c[1] + dy) for dx, dy in DIRS[:4]]
 
