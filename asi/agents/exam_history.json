@@ -99,5 +99,25 @@
    "order": 0.719,
    "within": 0.651
   }
+ },
+ {
+  "time": "2027-01-01 11:06",
+  "generation": 52,
+  "seed": 2027010100,
+  "version": 2,
+  "understanding": 0.747,
+  "solved": 7,
+  "grasped": 8,
+  "knowledge": 0.949,
+  "n": 8,
+  "by_part": {
+   "after": 0.673,
+   "count": 0.807,
+   "has": 0.831,
+   "odd": 0.727,
+   "order": 0.718,
+   "phase": 0.772,
+   "within": 0.624
+  }
  }
 ]
