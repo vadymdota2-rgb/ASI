@@ -181,6 +181,19 @@ class GridEnv:
         if kind == "diff2":                      # X = Y + 2, Y хоть раз
             c = self.presses if door == RIDDLE else self.presses2
             return c[q[1]] == c[q[2]] + 2 and c[q[2]] >= 1
+        # шаг 6.10: отложенный набор — записан до разработки и при ней не использовался
+        if kind == "pair13":                     # X = Y + 1 и Z = Y + 3, Y хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] + 1 and c[q[3]] == c[q[2]] + 3 and c[q[2]] >= 1
+        if kind == "dblinc":                     # Y = 2·X и Z = X + 1, X хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[2]] == 2 * c[q[1]] and c[q[3]] == c[q[1]] + 1 and c[q[1]] >= 1
+        if kind == "eqtwo":                      # X = Y ≥ 1 и Z = 2·X
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] >= 1 and c[q[3]] == 2 * c[q[1]]
+        if kind == "gap22":                      # X = Y + 2 и Z = X + 2, Y хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] + 2 and c[q[3]] == c[q[1]] + 2 and c[q[2]] >= 1
         # шаг 6.9: отложенный набор — записан до разработки и при ней не использовался
         if kind == "diff5":                      # X = Y + 5, Y хоть раз
             c = self.presses if door == RIDDLE else self.presses2

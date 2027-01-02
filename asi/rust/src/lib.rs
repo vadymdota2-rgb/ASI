@@ -5,6 +5,7 @@
 
 use pyo3::prelude::*;
 
+mod aim;
 mod ways;
 use pyo3::types::{PyDict, PyString, PyTuple};
 use std::collections::{HashMap, HashSet};
@@ -358,5 +359,6 @@ fn _rules(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Rules>()?;
     m.add_class::<Situations>()?;
     m.add_class::<ways::Ways>()?;
+    m.add_function(wrap_pyfunction!(aim::aim_cover, m)?)?;
     Ok(())
 }

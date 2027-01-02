@@ -45,7 +45,7 @@ class TestGeneral(unittest.TestCase):
     def test_heldout_sets(self):
         """Отложенные наборы 6.2–6.8: виды по кругу, правило с кнопками на карте, текст есть."""
         for laws in (general.HELDOUT, general.HELDOUT63, general.HELDOUT64, general.HELDOUT65,
-                     general.HELDOUT66, general.HELDOUT67, general.HELDOUT68, general.HELDOUT69):
+                     general.HELDOUT66, general.HELDOUT67, general.HELDOUT68, general.HELDOUT69, general.HELDOUT610):
             kinds = Counter()
             for s in range(8000, 8008):
                 kind, new, ctrl = general.rules(s, laws)
@@ -114,6 +114,24 @@ class TestGeneral(unittest.TestCase):
         e.presses = Counter({BUTTON: 2, BUTTON2: 2, BUTTON3: 6})
         self.assertTrue(e._holds(("twoeq4", BUTTON, BUTTON2, BUTTON3)))
         self.assertFalse(e._holds(("twoeq4", BUTTON, BUTTON3, BUTTON2)))
+
+    def test_heldout610_parts(self):
+        """Законы шага 6.10 — пары равенств: X = Y + 1 и Z = Y + 3; Y = 2·X и Z = X + 1;
+        X = Y и Z = 2·X; X = Y + 2 и Z = X + 2."""
+        e = GridEnv(0, 8)
+        e.presses = Counter({BUTTON: 3, BUTTON2: 2, BUTTON3: 5})
+        self.assertTrue(e._holds(("pair13", BUTTON, BUTTON2, BUTTON3)))
+        self.assertFalse(e._holds(("pair13", BUTTON3, BUTTON2, BUTTON)))
+        e.presses = Counter({BUTTON: 2, BUTTON2: 4, BUTTON3: 3})
+        self.assertTrue(e._holds(("dblinc", BUTTON, BUTTON2, BUTTON3)))
+        self.assertFalse(e._holds(("dblinc", BUTTON, BUTTON3, BUTTON2)))
+        e.presses = Counter({BUTTON: 2, BUTTON2: 2, BUTTON3: 4})
+        self.assertTrue(e._holds(("eqtwo", BUTTON, BUTTON2, BUTTON3)))
+        e.presses = Counter({BUTTON: 0, BUTTON2: 0, BUTTON3: 0})
+        self.assertFalse(e._holds(("eqtwo", BUTTON, BUTTON2, BUTTON3)))   # X = Y ≥ 1
+        e.presses = Counter({BUTTON: 3, BUTTON2: 1, BUTTON3: 5})
+        self.assertTrue(e._holds(("gap22", BUTTON, BUTTON2, BUTTON3)))
+        self.assertFalse(e._holds(("gap22", BUTTON3, BUTTON2, BUTTON)))
 
 
 if __name__ == "__main__":

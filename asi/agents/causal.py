@@ -39,6 +39,7 @@ from .revisit import Revisit
 from . import design as DS
 from . import subgoals as SG
 from . import laws as LW
+from ..rust import rules as RS    # Rust-ядро: и покрытие опытов-догадок (шаг 6.10)
 
 # гипотезы — hypotheses.py, формула — formula.py; имена отсюда — для совместимости
 __all__ = ["CausalAgent", "Passability", "FEATURES", "default_formula", "evaluate_formula",
@@ -150,7 +151,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, calm=0.0, tier=0, onepass=False, laws=0.0, library=None, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, calm=0.0, tier=0, onepass=False, laws=0.0, library=None, pairvals=0, cover=0.0, pair2=False, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -248,6 +249,10 @@ class CausalAgent:
         # библиотека — своя (жизнь агента, asi/life.py) или из файла прошлых жизней
         self.library = (library if library is not None else LW.load()) if laws else None
         self.lib_on = True                      # этот опыт — с библиотекой (после прохода — нет)
+        self._gcache = {}                       # цена догадки: (догадка, lib_on, библиотека, вес) → нат
+        self.pairvals = pairvals                # шаг 6.10: значения пар до прохода — до ±pairvals
+        self.cover = cover                      # шаг 6.10: опыт — счёт, что проверяет больше живых догадок
+        self.pair2 = pair2                      # шаг 6.10: в паре — и «Y − 2·X» (коэффициент 2)
         self.tier = tier                        # шаг 6.6b: широкие догадки — каждый tier-й раз
         self.aim_goal = {}                      # дверь -> (значение, выражение): далёкая догадка (6.4)
         self.virgin = virgin                    # шаг 6.5: порог опытов-догадок у двери, что не пускала
@@ -631,12 +636,14 @@ class CausalAgent:
         то одна, то другая кнопка (шаг 6.4); далёкий — по частям. С base (ритуал: догадка —
         вместе с ним) — план тем же поиском, что для ритуала (после прохода счёт мал)."""
         one = [e for e in pt._exprs(marks, True) if e[0] == "lin"]
-        two = [e for e in one if len(e[1]) == 2 and pt._level(e) == 1]
+        two = [e for e in one if len(e[1]) == 2 and (pt._level(e) == 1 or (
+            self.pair2 and e[1][0][1] > 0 > e[1][1][1]))]   # шаг 6.10: «X − 2·Y», «2·X − Y»
         # с tier (шаг 6.6b) одиночные догадки первого уровня — дело узкого перебора
         lib = self.library if (self.library is not None and self.library.known) else None
         self.lib_on = True
         guesses = [((e, v),) for e in one for v in self._aim_values(e, lib) if not (self.tier and pt._level(e) == 1)]
-        pairs = [(u, w) for u in AIM_PAIR for w in AIM_PAIR]
+        vals = AIM_PAIR if not self.pairvals else tuple(sorted(range(-self.pairvals, self.pairvals + 1), key=lambda v: (abs(v), -v)))
+        pairs = [(u, w) for u in vals for w in vals]
         if lib is not None:                      # шаг 6.9: и около пар библиотеки
             pairs += sorted(set(lib.pairs()) - set(pairs))
         guesses += [((a, u), (b, w)) for i, a in enumerate(two) for b in two[i + 1:]
@@ -648,8 +655,11 @@ class CausalAgent:
         goal = self.aim_wgoal.get(door)
         # Левин: и время проверки — цена (сколько нажатий до неё; без этого далёкая догадка
         # тянулась десятком заходов, а ближние ждали)
-        key = {g: (tried[g] + 1) * math.exp(self._gcost(pt, g)) * (self._aim_far(g, now) + AIM_WALK)
-               for g in guesses}
+        if self.cover:
+            key = self._aim_cover(pt, marks, one, guesses, tried, now)
+        else:
+            key = {g: (tried[g] + 1) * math.exp(self._gcost(pt, g)) * (self._aim_far(g, now) + AIM_WALK)
+                   for g in guesses}
         order = sorted(guesses, key=lambda g: (g != goal, key[g]))
         for g in order:
             lasts = sorted((m for m in marks if lastc[g, m] < AIM_SEEN), key=lambda m: (lastc[g, m], m))
@@ -803,6 +813,61 @@ class CausalAgent:
                     lastc[g, m] = int((hit & (lastm == j)).sum())
         return tried, lastc
 
+    def _aim_cover(self, pt, marks, exprs, guesses, tried, now):
+        """Шаг 6.10: один заход к двери проверяет все догадки, верные при том счёте, что он
+        даст. Вес догадки — её доля по простоте e^−L, и каждая прежняя неудача (догадка была
+        верна, а дверь не пустила) делит её на 1/cover (неудача бывает и от другой части
+        правила — мягко). Ключ опыта — цена захода / сумма весов догадок, что он проверит:
+        первым — счёт, где живых догадок больше (до этого пара «X = Y и Z = X + 3» ждала,
+        пока одиночные равенства с малыми значениями не будут перепробованы десятки раз).
+        Счёт — на Rust (asi/rust/src/aim.rs), если он собран; на Python — то же до бита."""
+        weight = [math.exp(-self._gcost(pt, h)) * self.cover ** tried[h] for h in guesses]
+        return {g: (far + AIM_WALK) / m if m > 0 else math.inf
+                for g, (m, far) in zip(guesses, self._cover_mass(marks, exprs, guesses, weight, now))}
+
+    @staticmethod
+    def _cover_mass(marks, exprs, guesses, weight, now, native=True):
+        """Шаг 6.10: для каждой догадки — (сумма весов догадок, верных при счёте её захода,
+        или −1 — захода нет; оценка длины захода _aim_far)."""
+        fast = getattr(RS, "aim_cover", None) if native else None
+        if fast is not None:
+            col = {x: j for j, x in enumerate(marks)}
+            ix = {e: j for j, e in enumerate(exprs)}
+            return fast([now.get(x, 0) for x in marks], [sorted((col[x], c) for x, c in e[1]) for e in exprs],
+                        [[(ix[e], v) for e, v in g] for g in guesses], weight, AIM_TOTAL)
+        pred, rows = [], []
+        for i, g in enumerate(guesses):
+            seq = CausalAgent._aim_solve(g, now, None)
+            if seq is None:
+                continue
+            c = Counter(now)
+            c.update(seq)
+            pred.append(i)
+            rows.append([c.get(x, 0) for x in marks])
+        out = [(-1.0, CausalAgent._aim_far(g, now)) for g in guesses]
+        if not pred:
+            return out
+        col = {x: j for j, x in enumerate(marks)}
+        cnt = np.array(rows, dtype=np.int64)
+        ix = {e: j for j, e in enumerate(exprs)}
+        coef = np.zeros((len(marks), len(exprs)), dtype=np.int64)
+        for e, j in ix.items():
+            for x, c in e[1]:
+                coef[col[x], j] = c
+        val = cnt @ coef
+        pressed = (cnt > 0).astype(np.int64) @ (coef != 0).astype(np.int64) == (coef != 0).sum(0)
+        mass = [0.0] * len(pred)
+        for h, w in zip(guesses, weight):
+            hit = np.ones(len(pred), dtype=bool)
+            for e, v in h:
+                j = ix[e]
+                hit &= pressed[:, j] & (val[:, j] == v)
+            for k in np.flatnonzero(hit):
+                mass[k] += w
+        for i, m in zip(pred, mass):
+            out[i] = (m, out[i][1])
+        return out
+
     @staticmethod
     def _aim_far(g, now):
         """Оценка снизу, сколько нажатий до догадки g: нажать ненажатые, потом догнать
@@ -817,6 +882,13 @@ class CausalAgent:
         return out
 
     def _gcost(self, pt, g):
+        key = (g, self.lib_on, id(self.library), self.laws)
+        got = self._gcache.get(key)
+        if got is None:
+            got = self._gcache[key] = self._gcost_raw(pt, g)
+        return got
+
+    def _gcost_raw(self, pt, g):
         """Шаг 6.9: цена описания догадки с библиотекой законов прошлых жизней:
         −ln(e^−L + w · K/(K + BETA) · P_библиотеки); без библиотеки — прежняя L."""
         cost = self._aim_cost(pt, g)

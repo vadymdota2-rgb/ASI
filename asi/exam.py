@@ -194,6 +194,14 @@ def rule_text(rule, names=TYPE_NAMES):
             return f"«{names[q[1]]}» и «{names[q[2]]}» вместе — вдвое «{names[q[3]]}», после прохода"
         if k == "eqnot":
             return f"«{names[q[1]]}» и «{names[q[2]]}» нажаты поровну, а «{names[q[3]]}» — ни разу, после прохода"
+        if k == "pair13":                        # шаг 6.10: отложенный набор
+            return f"«{names[q[1]]}» на одну больше, а «{names[q[3]]}» — на 3 больше, чем «{names[q[2]]}», после прохода"
+        if k == "dblinc":
+            return f"«{names[q[2]]}» вдвое больше, а «{names[q[3]]}» — на одну больше, чем «{names[q[1]]}», после прохода"
+        if k == "eqtwo":
+            return f"«{names[q[1]]}» и «{names[q[2]]}» поровну, а «{names[q[3]]}» — вдвое больше, после прохода"
+        if k == "gap22":
+            return f"«{names[q[1]]}» на 2 больше «{names[q[2]]}», а «{names[q[3]]}» — на 2 больше «{names[q[1]]}», после прохода"
         if k == "diff5":                         # шаг 6.9: отложенный набор
             return f"«{names[q[1]]}» нажата ровно на 5 больше, чем «{names[q[2]]}», после прохода"
         if k == "sumy4":
@@ -268,7 +276,7 @@ def _marks(q):
         return {q[1], q[2]}
     if q[0] in ("distinct", "total"):           # шаги 6.1–6.2: любые кнопки
         return set(MARKS)
-    if q[0] in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot", "sum3", "eqpair", "trisum", "eqthree", "sumz", "twoeq", "sumy4", "twoeq4"):
+    if q[0] in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot", "sum3", "eqpair", "trisum", "eqthree", "sumz", "twoeq", "sumy4", "twoeq4", "pair13", "dblinc", "eqtwo", "gap22"):
         return {q[1], q[2], q[3]}
     return set()
 
