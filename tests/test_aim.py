@@ -95,8 +95,9 @@ class TestVary(unittest.TestCase):
         seed = 5240
         rule = general.rules(seed, general.HELDOUT)[1]
         at = general.AT[-1:]
-        old = general.life(dict(CFG, aim=0, vary=0), seed, rule, at=at)
-        new = general.life(dict(CFG, aim=400, vary=1), seed, rule, at=at)
+        g52 = dict(CFG, fromstart=False, arith=3, calm=0.0, onepass=False)   # поколение 52 — без 6.8
+        old = general.life(dict(g52, aim=0, vary=0), seed, rule, at=at)
+        new = general.life(dict(g52, aim=400, vary=1), seed, rule, at=at)
         self.assertGreater(new[1][0], old[1][0] + 0.3)
 
     def test_sated_door(self):

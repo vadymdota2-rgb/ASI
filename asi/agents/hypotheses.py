@@ -146,6 +146,12 @@ class _Vals:
         return out if parts else None
 
 
+def _exact(ctx):
+    """Счёт в ситуации без пропусков: был прежний проход (счёт — с него) или (шаг 6.8, ручка
+    onepass при fromstart) агент считает с начала жизни, как мир."""
+    return ctx.get("whole", False) or ctx["last"].get(ctx.get("me"), NEVER) > NEVER
+
+
 class Passability:
     """Чем объясняется, проходима ли клетка одного типа."""
 
@@ -609,7 +615,7 @@ class Passability:
                       (("count", x, COUNT), "ge"), (("prog", ("n", x), ("mod", 2)), "odd")]
             cands += [(("after", x, y), "eq") for y in marks if y != x]
         parts = []
-        exact = [(inv, ctx) for inv, ctx in pos if ctx["last"].get(ctx.get("me"), NEVER) > NEVER]
+        exact = [(inv, ctx) for inv, ctx in pos if _exact(ctx)]
         for a, how in cands:
             judges = exact if (self.firstpass and how == "odd" and exact) else pos
             vs = [self._cond(a, inv, ctx) for inv, ctx in judges]
@@ -664,14 +670,14 @@ class Passability:
         if len(fails) < least:
             return []
         cands, eqs = [], []
-        exact = [(inv, ctx) for inv, ctx in pos if ctx["last"].get(ctx.get("me"), NEVER) > NEVER]
+        exact = [(inv, ctx) for inv, ctx in pos if _exact(ctx)]
         if self.calm:
             # шаг 6.6: равенство — и по прежним проходам из памяти (смена модели у двери, что
             # пускает редко, чаще ложная). В сам ритуал они не идут: после настоящей смены
             # правила они его сбивали (уровень 16, знание к шагу 2000 — 16/48, p < 0.001)
             have = {ctx["t"] for _, ctx in exact}
             exact += [(inv, ctx) for t, (inv, ctx) in sorted(self.archive.items())
-                      if t not in have and ctx["last"].get(ctx.get("me"), NEVER) > NEVER]
+                      if t not in have and _exact(ctx)]
         for e in self._exprs(marks, self.arith & 4):
             a = ("prog", e, ("val",))
             vs = [self._cond(a, inv, ctx) for inv, ctx in pos]

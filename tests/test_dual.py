@@ -1,6 +1,7 @@
 """Теория и привычка (шаги 4.72–4.73), склейка «ИЛИ» (4.70), честный счёт ролей (4.71)."""
 import json
 import unittest
+from pathlib import Path
 
 from asi import curriculum
 from asi.agents.causal import CausalAgent
@@ -96,7 +97,7 @@ class TestJoinAndTrust(unittest.TestCase):
 class TestDualLife(unittest.TestCase):
     def test_life_runs(self):
         """Агент с двумя моделями живёт на правиле «ИЛИ»; у загадки — Dual, прогноз — от веры."""
-        cfg = json.load(open("asi/agents/improved.json"))["config"]
+        cfg = json.loads(Path("asi/agents/improved.json").read_text(encoding="utf-8"))["config"]
         cfg.update(dual=True, bypath=True, other=4, orjoin=3, trust=4, wayjudge=3.0)
         env, _ = curriculum.world(204, 17)
         a = CausalAgent(seed=204, **cfg)
@@ -124,7 +125,7 @@ class TestTieVote(unittest.TestCase):
         first = p.predict(frozenset({4}))[0]
         self.assertAlmostEqual(first, 9.5 / 11)
         self.assertAlmostEqual(p.predict(frozenset({4}), vote=True)[0], (9.5 / 11 + 0.5 / 11) / 2)
-        cfg = json.load(open("asi/agents/improved.json"))["config"]
+        cfg = json.loads(Path("asi/agents/improved.json").read_text(encoding="utf-8"))["config"]
 
         def life(**k):
             env, _ = curriculum.world(202, 16)

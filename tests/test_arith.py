@@ -39,7 +39,9 @@ class TestArith(unittest.TestCase):
         seed = 4016
         kind, rule, _ = general.rules(seed)
         self.assertEqual(kind, "more")
-        cfg = json.loads(general.CONFIG.read_text())["config"]
+        # поколение 52: с 53-го счёт с начала жизни (fromstart) и «повторить проход» (onepass)
+        # пускают и без arith — здесь меряется сам язык выражений
+        cfg = dict(json.loads(general.CONFIG.read_text())["config"], fromstart=False, calm=0.0, onepass=False)
         old = general.life(dict(cfg, arith=0), seed, rule, at=())
         new = general.life(dict(cfg, arith=3), seed, rule, at=())
         self.assertFalse(old[0])

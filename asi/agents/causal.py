@@ -34,7 +34,7 @@ from .constitution import Constitution
 from .formula import FEATURES, default_formula, evaluate_formula, formula_text
 from .grid import DIRS, FOOD, ITEMS, STAY
 from .dual import Dual
-from .hypotheses import COUNT, DECAY, MODS, NEVER, NO_DATA, PLAUSIBLE, WINDOWS, Passability, _h2
+from .hypotheses import COUNT, DECAY, MODS, NEVER, NO_DATA, PLAUSIBLE, WINDOWS, Passability, _exact, _h2
 from .revisit import Revisit
 from . import design as DS
 from . import subgoals as SG
@@ -110,6 +110,7 @@ AIM_WALK = 4            # шаг 6.5: цена захода к двери (в н
 AIM_RATE = 0.1          # шаг 6.4: «пускает редко» — проходов меньше этой доли попыток
 AIM_PASSES = 5          # шаг 6.4: дверь «не поддаётся» — проходов меньше стольких
 NEVER_SEEN = -10**9
+PASS_DRY = 8            # шаг 6.8: опыт «повторить проход» — после стольких отказов подряд
 AIM_SEEN = 4            # догадку уже проверяли: столько попыток с нею у двери
 RARE_SEEN = 100          # «тип редок» (2 клетки) — только когда видел столько клеток (4.48)
 
@@ -148,7 +149,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, calm=0.0, tier=0, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, calm=0.0, tier=0, onepass=False, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -240,6 +241,8 @@ class CausalAgent:
         self.passes = Counter()                 # дверь -> проходов за всю жизнь (6.4)
         self.aim_wgoal = {}                     # то же для широких догадок (6.5)
         self.aim_calls = Counter()              # дверь -> сколько раз звали опыт-догадку (6.6b)
+        self.onepass = onepass and fromstart    # шаг 6.8: закон с одного прохода (счёт — с начала жизни)
+        self.dry_at = Counter()                 # тип -> отказов подряд после последнего прохода
         self.tier = tier                        # шаг 6.6b: широкие догадки — каждый tier-й раз
         self.aim_goal = {}                      # дверь -> (значение, выражение): далёкая догадка (6.4)
         self.virgin = virgin                    # шаг 6.5: порог опытов-догадок у двери, что не пускала
@@ -315,6 +318,8 @@ class CausalAgent:
         c = {"t": self.now, "last": self.last_on, "tries": self.n[t], "me": t}
         if self.grammar:
             c["counts"] = self.since[t]
+            if self.onepass:
+                c["whole"] = True                # шаг 6.8: счёт с начала жизни — без пропусков
         return c
 
     def _effect(self, t, inv):
@@ -361,7 +366,14 @@ class CausalAgent:
             if only is not None and t not in only:
                 continue
             got, marks = None, set()
-            if pt.rite is None:                  # ритуала нет (не проходил или сброс): опыт 4.42
+            once = self.onepass and pt.rite is not None and 0 < self.passes[t] < AIM_PASSES \
+                and self.dry_at[t] >= PASS_DRY
+            if once and self._aim_due(pt):
+                # шаг 6.8: ритуал верен, а дверь с прохода не пускает — повторить закон прохода
+                got = self._aimed_pass(pos, inv, t, pt)
+            if got is not None:
+                pass
+            elif pt.rite is None:                # ритуала нет (не проходил или сброс): опыт 4.42
                 if self.trials and True not in self.outcomes[t]:   # и после сброса знаний — не опять
                     got = self._aimed(pos, inv, t, pt) if self._aim_on(t) else None   # шаг 6.3: догадка
                     got = got or SG.explore(self, pos, inv, t, pt, self._landmarks(t, pt.marks), self.rng,
@@ -380,6 +392,13 @@ class CausalAgent:
                     got = SG.plan(self, pos, inv, t, pt, self._landmarks(t, marks), self.max_wait, rules) if rules else None
                     if got is not None:
                         break
+            if got is None and once:
+                # шаг 6.8: ритуал не спланировать (из одного прохода — суеверие из многих частей:
+                # «ровно 3 раза», «не дальше 2 шагов»…) — повторить закон прохода, пока счёт мал
+                # (без этого опыт ждал 1200 шагов, а счёт рос до 150). Не раньше: там, где
+                # ритуал работает, опыт отнимал время (сейф ×0.935; уровень 13 — знание к шагу
+                # 500 ниже, 48/81, p = 0.005)
+                got = self._aimed_pass(pos, inv, t, pt)
             if got is None and self._aim_on(t) and self.split and True in self.outcomes[t]:
                 got = self._aimed(pos, inv, t, pt)   # шаг 6.3: план исчерпан — сначала догадка
             if got is None and self.split and True in self.outcomes[t]:
@@ -651,6 +670,65 @@ class CausalAgent:
                     got["tries"] = SG.EXPLORE_TRIES
                     return got
             if walked:                           # недостижимые (нет решения) не в счёт
+                budget -= 1
+            if budget <= 0:
+                return None
+        return None
+
+    def _aimed_pass(self, pos, inv, door, pt):
+        """Шаг 6.8: закон с одного прохода. Дверь пустила, а с тех пор PASS_DRY раз подряд не
+        пускает, и ритуал либо верен (AIM_FAILS отказов при нём), либо не спланировать: в нём нет
+        того, что было в проходе. Догадки —
+        равенства «выражение = v», верные во всех точных проходах (счёт без пропусков; v — из
+        самих проходов, а не из заданного списка), и пары таких равенств над выражениями из
+        двух кнопок. Сразу после прохода счёт мал — повторить дёшево. Порядок — как у Левина
+        (шаг 6.5): (сколько раз догадка уже была верна у двери + 1) · e^цена · (нажатий + заход).
+        Каждая проверка — то одна, то другая кнопка последней (шаг 6.4)."""
+        marks = sorted(pt.marks)
+        one = [e for e in pt._exprs(marks, bool(pt.arith & 4)) if e[0] == "lin"]
+        passes = [ctx for _, moved, ctx in pt.hist if moved and ctx is not None and _exact(ctx)]
+        have = {ctx["t"] for ctx in passes}
+        passes += [ctx for t, (_, ctx) in sorted(pt.archive.items()) if t not in have and _exact(ctx)]
+        if not one or not passes:
+            return None
+        vals = {}
+        for e in one:
+            vs = set()
+            for ctx in passes:
+                cn = ctx.get("counts", {})
+                if not all(cn.get(x, 0) > 0 for x, _ in e[1]):
+                    break
+                vs.add(sum(c * cn.get(x, 0) for x, c in e[1]))
+            else:
+                if len(vs) == 1:
+                    vals[e] = vs.pop()
+        if not vals:
+            return None
+        guesses = [((e, v),) for e, v in vals.items()]
+        two = [e for e in vals if len(e[1]) == 2 and pt._level(e) == 1]
+        guesses += [((a, vals[a]), (b, vals[b])) for i, a in enumerate(two) for b in two[i + 1:]
+                    if {x for x, _ in a[1]} != {x for x, _ in b[1]}]
+        tried, lastc = self._aim_tried(pt, marks, list(vals), guesses)
+        now = self._context(door).get("counts", {})
+        # в логарифмах: значение из прохода бывает и сотней — e^цена переполнялась
+        key = {g: math.log(tried[g] + 1) + self._aim_cost(pt, g) + math.log(self._aim_far(g, now) + AIM_WALK)
+               for g in guesses}
+        budget = AIM_PLANS
+        for g in sorted(guesses, key=key.get):
+            lasts = sorted((m for m in marks if lastc[g, m] < AIM_SEEN + len(passes)), key=lambda m: (lastc[g, m], m))
+            walked = False
+            for m in lasts:
+                seq = self._aim_solve(g, now, m)
+                if seq is None or len(seq) > AIM_STEPS:
+                    continue
+                walked = True
+                parts = tuple(((("prog", e, ("val",)), v, v)) for e, v in g)
+                got = SG.walk(self, door, pos, inv, pt, seq, [("all", parts)], self.max_wait)
+                if got is not None:
+                    got["aim"] = g
+                    got["tries"] = SG.EXPLORE_TRIES
+                    return got
+            if walked:
                 budget -= 1
             if budget <= 0:
                 return None
@@ -1323,6 +1401,7 @@ class CausalAgent:
         if moved and t not in self.first_pass:
             self.first_pass[t] = self.now
         self.passes[t] += moved                  # шаг 6.4: проходов за всю жизнь
+        self.dry_at[t] = 0 if moved else self.dry_at[t] + 1   # шаг 6.8: отказов подряд с прохода
         m = self.macro
         trial = m is not None and m.get("done") and m["type"] == t and m.get("other", False)
         if m is not None and m.get("done") and m["type"] == t:

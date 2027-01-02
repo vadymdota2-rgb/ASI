@@ -15,8 +15,10 @@ def life(carry, seed=7005, steps=1200):
     """Еда и нажатия кнопок во второй половине жизни."""
     env = exam.world(seed)[0]
     # ритуал (шаг 4.38) петлю тоже снимает — без carry 44 еды; опыты (4.42, 4.43) тоже —
-    # 23 и 27 еды; поход за неиспробованным (fetch, 4.78) — 20; здесь меряется сам carry
-    a = CausalAgent(seed=seed, **dict(CUR, carry=carry, ritual=False, trials=False, split=False, fetch=0))
+    # 23 и 27 еды; поход за неиспробованным (fetch, 4.78) — 20; счёт с начала жизни (fromstart,
+    # 6.8) — 28; здесь меряется сам carry
+    a = CausalAgent(seed=seed, **dict(CUR, carry=carry, ritual=False, trials=False, split=False, fetch=0,
+                                      fromstart=False))
     obs, food, presses = env.observe(), 0, 0
     for t in range(steps):
         act = a.act(obs)

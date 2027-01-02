@@ -43,9 +43,9 @@ class TestGeneral(unittest.TestCase):
 
 
     def test_heldout_sets(self):
-        """Отложенные наборы 6.2–6.7: виды по кругу, правило с кнопками на карте, текст есть."""
+        """Отложенные наборы 6.2–6.8: виды по кругу, правило с кнопками на карте, текст есть."""
         for laws in (general.HELDOUT, general.HELDOUT63, general.HELDOUT64, general.HELDOUT65,
-                     general.HELDOUT66, general.HELDOUT67):
+                     general.HELDOUT66, general.HELDOUT67, general.HELDOUT68):
             kinds = Counter()
             for s in range(8000, 8008):
                 kind, new, ctrl = general.rules(s, laws)
@@ -87,6 +87,19 @@ class TestGeneral(unittest.TestCase):
         self.assertTrue(e._holds(("twomore", BUTTON, BUTTON2)))           # 4 = 2 + 2
         e.presses = Counter({BUTTON: 3})
         self.assertFalse(e._holds(("diff3", BUTTON, BUTTON2)))             # Y хоть раз
+
+
+    def test_heldout68_parts(self):
+        """Законы шага 6.8: X = Y + 4, X + Y = Z + 3, X = Y и Z = X + 3, 2·X = Y + 3."""
+        e = GridEnv(0, 8)
+        e.presses = Counter({BUTTON: 5, BUTTON2: 1, BUTTON3: 3})
+        self.assertTrue(e._holds(("diff4", BUTTON, BUTTON2)))
+        self.assertTrue(e._holds(("sumz", BUTTON, BUTTON2, BUTTON3)))
+        self.assertTrue(e._holds(("dbl2", BUTTON3, BUTTON3)))             # 6 = 3 + 3
+        self.assertFalse(e._holds(("dbl2", BUTTON2, BUTTON2)))            # 2 ≠ 4
+        e.presses = Counter({BUTTON: 2, BUTTON2: 2, BUTTON3: 5})
+        self.assertTrue(e._holds(("twoeq", BUTTON, BUTTON2, BUTTON3)))
+        self.assertFalse(e._holds(("diff4", BUTTON3, BUTTON3)))
 
 
 if __name__ == "__main__":

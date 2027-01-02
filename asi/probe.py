@@ -33,6 +33,7 @@ from .curriculum import world
 from .exam import MARKS
 
 HORIZON = 40                 # насколько давно могло быть событие
+PRESSES = (0, 0, 1, 1, 2, 3)  # сколько раз нажата кнопка после прохода (до most = 3)
 
 
 class _Door:
@@ -55,15 +56,17 @@ def hands(env):
     return frozenset(), sorted(lying | set(env.inv))
 
 
-def situation(rng, now, marks, items, door=RIDDLE, held=frozenset(), one=False):
+def situation(rng, now, marks, items, door=RIDDLE, held=frozenset(), one=False, most=3):
     """Случайная возможная история к шагу now: (когда что было, нажатий после прохода, в руках).
-    held — что в руках при любой истории, items — что может быть ещё; one — не больше одного."""
+    held — что в руках при любой истории, items — что может быть ещё; one — не больше одного.
+    most — до скольких нажатий одной кнопки (шаг 6.8: законы «X = Y + 3» требуют X ≥ 4, и при
+    трёх верных ситуаций не было вовсе — знание о них выходило ровно 0.5 у любого агента)."""
     last, presses = {}, {}
     passed = now - rng.randint(1, HORIZON) if rng.random() < 0.9 else None
     if passed is not None:
         last[door] = passed
     for m in marks:
-        k = rng.choice((0, 0, 1, 1, 2, 3)) if passed is not None else 0
+        k = rng.choice(PRESSES if most == 3 else PRESSES + tuple(range(4, most + 1))) if passed is not None else 0
         if k:
             last[m], presses[m] = max(rng.randint(passed + 1, now) for _ in range(k)), k
         elif rng.random() < 0.5:
@@ -77,7 +80,7 @@ def situation(rng, now, marks, items, door=RIDDLE, held=frozenset(), one=False):
     return last, presses, inv
 
 
-def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, reach=True, why=None, ways=None):
+def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, reach=True, why=None, ways=None, most=3):
     """Сбалансированная точность модели двери на n возможных ситуациях, где дверь пустила
     бы, и n, где нет (сколько найдётся за tries·n попыток выбора). None — модели нет.
     blind — словарь {вид части: [пропущено, всего]} (шаг 4.64): ситуации, где не выполнена
@@ -104,7 +107,7 @@ def probe(agent, env, rule, n=200, seed=0, door=RIDDLE, tries=1000, blind=None, 
         if len(want[True]) >= n and len(want[False]) >= n:
             break
         now = agent.now + rng.randint(0, 60)
-        last, presses, inv = situation(rng, now, marks, items, door, held, one)
+        last, presses, inv = situation(rng, now, marks, items, door, held, one, most)
         d = _Door(env, now + shift, {k: v + shift for k, v in last.items()}, Counter(presses), inv)
         ok = [d._holds(q, door) for q in rule]
         truth = all(ok)

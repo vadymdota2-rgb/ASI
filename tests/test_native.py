@@ -131,9 +131,10 @@ class TestNative(unittest.TestCase):
         from asi.agents.envs import RIDDLE
         from asi.arena import live
         cfg = dict(CUR, ways=True)
-        self.same_all([(cfg, lambda: curriculum.world(204, 17)[0], 1500)])
-        a = C.CausalAgent(seed=204, **cfg)
-        live(a, curriculum.world(204, 17)[0], 1500)
+        # мир 205 (до поколения 53 — 204: там путь теперь находится позже)
+        self.same_all([(cfg, lambda: curriculum.world(205, 17)[0], 1500)])
+        a = C.CausalAgent(seed=205, **cfg)
+        live(a, curriculum.world(205, 17)[0], 1500)
         pt = a.pass_[RIDDLE]
         self.assertIsNotNone(pt.way)
         fast = pt.fast()
