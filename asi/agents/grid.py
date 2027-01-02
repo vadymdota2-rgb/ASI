@@ -181,6 +181,19 @@ class GridEnv:
         if kind == "diff2":                      # X = Y + 2, Y хоть раз
             c = self.presses if door == RIDDLE else self.presses2
             return c[q[1]] == c[q[2]] + 2 and c[q[2]] >= 1
+        # шаг 6.9: отложенный набор — записан до разработки и при ней не использовался
+        if kind == "diff5":                      # X = Y + 5, Y хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] + 5 and c[q[2]] >= 1
+        if kind == "sumy4":                      # X + Y = Z + 4, Z хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] + c[q[2]] == c[q[3]] + 4 and c[q[3]] >= 1
+        if kind == "dbl4":                       # 2·X = Y + 4, Y хоть раз
+            c = self.presses if door == RIDDLE else self.presses2
+            return 2 * c[q[1]] == c[q[2]] + 4 and c[q[2]] >= 1
+        if kind == "twoeq4":                     # X = Y ≥ 1, Z = X + 4
+            c = self.presses if door == RIDDLE else self.presses2
+            return c[q[1]] == c[q[2]] >= 1 and c[q[3]] == c[q[1]] + 4
         # шаг 6.8: отложенный набор — записан до разработки и при ней не использовался
         if kind == "diff4":                      # X = Y + 4, Y хоть раз
             c = self.presses if door == RIDDLE else self.presses2

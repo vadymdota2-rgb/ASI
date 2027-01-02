@@ -38,6 +38,7 @@ from .hypotheses import COUNT, DECAY, MODS, NEVER, NO_DATA, PLAUSIBLE, WINDOWS, 
 from .revisit import Revisit
 from . import design as DS
 from . import subgoals as SG
+from . import laws as LW
 
 # гипотезы — hypotheses.py, формула — formula.py; имена отсюда — для совместимости
 __all__ = ["CausalAgent", "Passability", "FEATURES", "default_formula", "evaluate_formula",
@@ -149,7 +150,7 @@ class CausalAgent:
                  horizon=60, decay=DECAY, plausible=PLAUSIBLE, no_data=NO_DATA,
                  formula=None, forget=1.0, surprise=0.0, periods=0, events=False,
                  compose=False, doubt=0, clean=False, commit=0.0, trail=False, drop=False, optimism=0.0, mix=0.0, hyper=0.0, think=0, grammar=False,
-                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, calm=0.0, tier=0, onepass=False, fit=False,
+                 invent=False, grow=False, probe=0.0, recall=0, memory=None, verify=0.0, humble=False, tolerant=False, firstpass=False, sfirst=False, alarm=0.0, window=None, judge=0, stuck=0, ways=False, bypath=False, orjoin=0, trust=0, wayjudge=1.0, tievote=False, dual=False, other=0, fetch=0, arith=0, aim=0, vary=0, virgin=0, calm=0.0, tier=0, onepass=False, laws=0.0, library=None, fit=False,
                  regrow=False, retest=False, keep=0, carry=False, binarize=False, ritual=False, bounds=0, fromstart=False,
                  subgoals=False, trials=False, split=False, beyond=False, landmarks=2, unknown=0.0,
                  analogy=False, perdoor=False, design=False, recent=0, constitution=True):
@@ -243,6 +244,10 @@ class CausalAgent:
         self.aim_calls = Counter()              # дверь -> сколько раз звали опыт-догадку (6.6b)
         self.onepass = onepass and fromstart    # шаг 6.8: закон с одного прохода (счёт — с начала жизни)
         self.dry_at = Counter()                 # тип -> отказов подряд после последнего прохода
+        self.laws = laws                        # шаг 6.9: вес библиотеки законов из прошлых жизней
+        # библиотека — своя (жизнь агента, asi/life.py) или из файла прошлых жизней
+        self.library = (library if library is not None else LW.load()) if laws else None
+        self.lib_on = True                      # этот опыт — с библиотекой (после прохода — нет)
         self.tier = tier                        # шаг 6.6b: широкие догадки — каждый tier-й раз
         self.aim_goal = {}                      # дверь -> (значение, выражение): далёкая догадка (6.4)
         self.virgin = virgin                    # шаг 6.5: порог опытов-догадок у двери, что не пускала
@@ -628,9 +633,14 @@ class CausalAgent:
         one = [e for e in pt._exprs(marks, True) if e[0] == "lin"]
         two = [e for e in one if len(e[1]) == 2 and pt._level(e) == 1]
         # с tier (шаг 6.6b) одиночные догадки первого уровня — дело узкого перебора
-        guesses = [((e, v),) for e in one for v in AIM_VALUES if not (self.tier and pt._level(e) == 1)]
+        lib = self.library if (self.library is not None and self.library.known) else None
+        self.lib_on = True
+        guesses = [((e, v),) for e in one for v in self._aim_values(e, lib) if not (self.tier and pt._level(e) == 1)]
+        pairs = [(u, w) for u in AIM_PAIR for w in AIM_PAIR]
+        if lib is not None:                      # шаг 6.9: и около пар библиотеки
+            pairs += sorted(set(lib.pairs()) - set(pairs))
         guesses += [((a, u), (b, w)) for i, a in enumerate(two) for b in two[i + 1:]
-                    if {x for x, _ in a[1]} != {x for x, _ in b[1]} for u in AIM_PAIR for w in AIM_PAIR]
+                    if {x for x, _ in a[1]} != {x for x, _ in b[1]} for u, w in pairs]
         tried, lastc = self._aim_tried(pt, marks, one, guesses)
         now = self._context(door).get("counts", {})
         if base:
@@ -638,7 +648,7 @@ class CausalAgent:
         goal = self.aim_wgoal.get(door)
         # Левин: и время проверки — цена (сколько нажатий до неё; без этого далёкая догадка
         # тянулась десятком заходов, а ближние ждали)
-        key = {g: (tried[g] + 1) * math.exp(self._aim_cost(pt, g)) * (self._aim_far(g, now) + AIM_WALK)
+        key = {g: (tried[g] + 1) * math.exp(self._gcost(pt, g)) * (self._aim_far(g, now) + AIM_WALK)
                for g in guesses}
         order = sorted(guesses, key=lambda g: (g != goal, key[g]))
         for g in order:
@@ -675,6 +685,15 @@ class CausalAgent:
                 return None
         return None
 
+    @staticmethod
+    def _aim_values(e, lib):
+        """Значения догадки «e = v»: из списка AIM_VALUES и (шаг 6.9) около значений
+        библиотеки для равенств той же формы."""
+        if lib is None:
+            return AIM_VALUES
+        more = lib.values([c for _, c in e[1]]) - set(AIM_VALUES)
+        return AIM_VALUES + tuple(sorted(more, key=lambda v: (abs(v), v)))
+
     def _aimed_pass(self, pos, inv, door, pt):
         """Шаг 6.8: закон с одного прохода. Дверь пустила, а с тех пор PASS_DRY раз подряд не
         пускает, и ритуал либо верен (AIM_FAILS отказов при нём), либо не спланировать: в нём нет
@@ -684,6 +703,9 @@ class CausalAgent:
         двух кнопок. Сразу после прохода счёт мал — повторить дёшево. Порядок — как у Левина
         (шаг 6.5): (сколько раз догадка уже была верна у двери + 1) · e^цена · (нажатий + заход).
         Каждая проверка — то одна, то другая кнопка последней (шаг 6.4)."""
+        # шаг 6.9: догадки из прохода — без библиотеки: значение даёт сам проход, а знакомые
+        # одиночные равенства, подешевев, отодвигали пары (закон «X = Y, Z = Y + 1»: 10 → 5)
+        self.lib_on = False
         marks = sorted(pt.marks)
         one = [e for e in pt._exprs(marks, bool(pt.arith & 4)) if e[0] == "lin"]
         passes = [ctx for _, moved, ctx in pt.hist if moved and ctx is not None and _exact(ctx)]
@@ -711,7 +733,7 @@ class CausalAgent:
         tried, lastc = self._aim_tried(pt, marks, list(vals), guesses)
         now = self._context(door).get("counts", {})
         # в логарифмах: значение из прохода бывает и сотней — e^цена переполнялась
-        key = {g: math.log(tried[g] + 1) + self._aim_cost(pt, g) + math.log(self._aim_far(g, now) + AIM_WALK)
+        key = {g: math.log(tried[g] + 1) + self._gcost(pt, g) + math.log(self._aim_far(g, now) + AIM_WALK)
                for g in guesses}
         budget = AIM_PLANS
         for g in sorted(guesses, key=key.get):
@@ -736,7 +758,7 @@ class CausalAgent:
 
     def _aimed_rite(self, pos, inv, door, pt, guesses, tried, now, budget, base):
         """Догадка шага 6.5 вместе с ритуалом: план поиском ритуала (до AIM_STEPS нажатий)."""
-        key = {g: (tried[g] + 1) * math.exp(self._aim_cost(pt, g)) * (self._aim_far(g, now) + AIM_WALK)
+        key = {g: (tried[g] + 1) * math.exp(self._gcost(pt, g)) * (self._aim_far(g, now) + AIM_WALK)
                for g in guesses if tried[g] < AIM_SEEN and self._aim_far(g, now) <= AIM_STEPS}
         for g in sorted(key, key=key.get):
             xs = sorted({x for e, _ in g for x, _ in e[1]})
@@ -793,6 +815,18 @@ class CausalAgent:
             step = max((abs(c) for _, c in e[1] if c * gap > 0), default=1)
             out += -(-abs(gap) // step)
         return out
+
+    def _gcost(self, pt, g):
+        """Шаг 6.9: цена описания догадки с библиотекой законов прошлых жизней:
+        −ln(e^−L + w · K/(K + BETA) · P_библиотеки); без библиотеки — прежняя L."""
+        cost = self._aim_cost(pt, g)
+        lib = self.library
+        if lib is None or not lib.known or not self.lib_on:
+            return cost
+        p = lib.prior(g)
+        if p <= 0:
+            return cost
+        return -math.log(math.exp(-cost) + self.laws * lib.known / (lib.known + LW.BETA) * p)
 
     @staticmethod
     def _aim_cost(pt, g):

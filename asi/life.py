@@ -32,6 +32,7 @@ from . import words as W
 from .agents.causal import CausalAgent
 from .agents.grid import RIDDLE, TYPE_NAMES
 from .agents.memory import RuleMemory, lessons
+from .agents import laws as LW
 from .agents.words import Lexicon
 from . import curriculum as C
 from .agents.grid import KEY3
@@ -47,6 +48,8 @@ class Life:
         self.day, self.steps, self.talks = 0, 0, 0
         self.level, self.streak = 1, 0          # учебный план (asi/curriculum.py)
         self.lex, self.memory = Lexicon(), RuleMemory()
+        # шаг 6.9: библиотека законов — с прошлых жизней (файл), дальше растёт с каждым днём
+        self.laws = LW.LawLibrary.from_json(LW.load().to_json())
         self.journal, self.today = [], None
 
     def vocab(self, level):
@@ -65,7 +68,8 @@ class Life:
         return {"version": VERSION, "base": self.base, "born": self.born, "day": self.day,
                 "steps": self.steps, "talks": self.talks, "level": self.level,
                 "streak": self.streak, "lexicon": self.lex.to_json(),
-                "memory": self.memory.to_json(), "journal": self.journal, "today": self.today}
+                "memory": self.memory.to_json(), "laws": self.laws.to_json(),
+                "journal": self.journal, "today": self.today}
 
     @classmethod
     def from_json(cls, d):
@@ -80,6 +84,8 @@ class Life:
             life.streak = min(life.streak, C.PROMOTE - 1)
         life.lex = Lexicon.from_json(d["lexicon"])
         life.memory = RuleMemory.from_json(d["memory"])
+        if "laws" in d:                          # жизнь до шага 6.9 — библиотека из файла
+            life.laws = LW.LawLibrary.from_json(d["laws"])
         life.journal, life.today = d["journal"], d["today"]
         return life
 
@@ -101,8 +107,9 @@ class Life:
             env, rule = C.world(today["world"], today["level"])
         else:                                    # день до учебного плана (версия 1)
             env, rule = exam.world(today["world"])
+        library = LW.LawLibrary.from_json(today["laws"]) if "laws" in today else None
         agent = CausalAgent(seed=today["world"], memory=RuleMemory.from_json(today["memory"]),
-                            **today["cfg"])
+                            library=library, **today["cfg"])
         return env, rule, agent
 
     def live_day(self, cfg=None, steps=None):
@@ -110,7 +117,8 @@ class Life:
         self.day += 1
         level = self.level
         today = {"day": self.day, "world": self.base * 1000 + self.day, "steps": steps,
-                 "level": level, "memory": self.memory.to_json(), "cfg": cfg, "moves": []}
+                 "level": level, "memory": self.memory.to_json(), "laws": self.laws.to_json(),
+                 "cfg": cfg, "moves": []}
         env, rule, agent = self._world(today)
         before = set(self.lex.known())
         watch, seen = exam.grasp_watch(agent, env, steps)
@@ -119,6 +127,7 @@ class Life:
                      random.Random(today["world"] * 7 + 3), watch, stats, verbs=C.spec(level)[3])
         learned = lessons(agent)
         self.memory.record(learned)
+        self.laws.record(LW.found(agent))        # шаг 6.9: понятые законы — в библиотеку
         known = self.lex.known()
         names = [self.lex.name(t) or "вещь без слова" for t in range(len(TYPE_NAMES))]
         tries, right, passes = seen

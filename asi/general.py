@@ -46,6 +46,7 @@ HELDOUT66 = ("minus1", "sum3", "eqpair", "diff2")
 HELDOUT67 = ("diff3", "trisum", "twomore", "eqthree")
 # отложенный набор шага 6.8 (записан до разработки)
 HELDOUT68 = ("diff4", "sumz", "twoeq", "dbl2")
+HELDOUT69 = ("diff5", "sumy4", "dbl4", "twoeq4")   # шаг 6.9: записан до разработки
 NAMES = {"more": "больше, чем", "sum": "сумма нажатий", "distinct": "разные кнопки",
          "same": "поровну", "more2": "больше на 2", "cover": "не меньше суммы двух",
          "total": "всего не меньше 4", "near1": "разница ровно 1", "same3": "три поровну",
@@ -55,14 +56,15 @@ NAMES = {"more": "больше, чем", "sum": "сумма нажатий", "di
          "halfsum": "X + Y = 2·Z", "eqnot": "поровну, Z ни разу", "minus1": "2·Y = X + 1",
          "sum3": "X + Y = Z + 2", "eqpair": "X = Y, Z = X + 2", "diff2": "X = Y + 2",
          "diff3": "X = Y + 3", "trisum": "X = Y + Z + 1", "twomore": "2·X = Y + 2", "eqthree": "X = Y, Z = Y + 1",
-         "diff4": "X = Y + 4", "sumz": "X + Y = Z + 3", "twoeq": "X = Y, Z = X + 3", "dbl2": "2·X = Y + 3"}
+         "diff4": "X = Y + 4", "sumz": "X + Y = Z + 3", "twoeq": "X = Y, Z = X + 3", "dbl2": "2·X = Y + 3",
+         "diff5": "X = Y + 5", "sumy4": "X + Y = Z + 4", "dbl4": "2·X = Y + 4", "twoeq4": "X = Y, Z = X + 4"}
 PARTNER = ("order", "after", "within", "phase", "count")   # обычная часть при новом законе
-LONG = {"diff4": 7, "twoeq": 7}   # шаг 6.8: законам, что требуют 6 нажатий, — проверка выполнимости до 7
+LONG = {"diff4": 7, "twoeq": 7, "diff5": 8, "twoeq4": 8, "sumy4": 7}   # шаги 6.8–6.9: законам, что требуют 6–7 нажатий, — проверка выполнимости дольше
 PROBE_MOST = 6      # шаг 6.8: в пробе знания — до 6 нажатий кнопки (законы с «+ 3», «+ 4»)
 
 
 def new_part(rng, kind):
-    if kind in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot", "sum3", "eqpair", "trisum", "eqthree", "sumz", "twoeq"):   # три разные кнопки
+    if kind in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot", "sum3", "eqpair", "trisum", "eqthree", "sumz", "twoeq", "sumy4", "twoeq4"):   # три разные кнопки
         x, y, z = rng.sample(exam.MARKS, 3)
         return (kind, x, y, z)
     x, y = rng.sample(exam.MARKS, 2)             # (засев расходуется как в шаге 6.1)
@@ -72,7 +74,8 @@ def new_part(rng, kind):
             "onemore": ("onemore", x, y), "pair2": ("pair2", x, y), "within1": ("within1", x, y),
             "twoone": ("twoone", x, y), "minus1": ("minus1", x, y), "diff2": ("diff2", x, y),
             "diff3": ("diff3", x, y), "twomore": ("twomore", x, y),
-            "diff4": ("diff4", x, y), "dbl2": ("dbl2", x, y), "near1": ("near1", x, y)}[kind]
+            "diff4": ("diff4", x, y), "dbl2": ("dbl2", x, y), "near1": ("near1", x, y),
+            "diff5": ("diff5", x, y), "dbl4": ("dbl4", x, y)}[kind]
 
 
 
@@ -136,7 +139,7 @@ def report(res):
     for r in res:
         groups[r[1]].append(r)
         groups["все"].append(r)
-    for kind in (*NEW, *HELDOUT, *HELDOUT63, *HELDOUT64, *HELDOUT65, *HELDOUT66, *HELDOUT67, *HELDOUT68, "все"):
+    for kind in (*NEW, *HELDOUT, *HELDOUT63, *HELDOUT64, *HELDOUT65, *HELDOUT66, *HELDOUT67, *HELDOUT68, *HELDOUT69, "все"):
         g = groups.get(kind)
         if not g:
             continue
@@ -163,11 +166,12 @@ def main():
     ap.add_argument("--heldout66", action="store_true", help="отложенный набор законов (шаг 6.6)")
     ap.add_argument("--heldout67", action="store_true", help="отложенный набор законов (шаг 6.7)")
     ap.add_argument("--heldout68", action="store_true", help="отложенный набор законов (шаг 6.8)")
+    ap.add_argument("--heldout69", action="store_true", help="отложенный набор законов (шаг 6.9)")
     ap.add_argument("knobs", nargs="*", help="ручки поверх improved.json")
     a = ap.parse_args()
     cfg = dict(json.loads(CONFIG.read_text())["config"], **_knobs(a.knobs))
     lo, hi = map(int, a.seeds.split(":"))
-    laws = HELDOUT68 if a.heldout68 else HELDOUT67 if a.heldout67 else HELDOUT66 if a.heldout66 else HELDOUT65 if a.heldout65 else HELDOUT64 if a.heldout64 else HELDOUT63 if a.heldout63 else HELDOUT if a.heldout else NEW
+    laws = HELDOUT69 if a.heldout69 else HELDOUT68 if a.heldout68 else HELDOUT67 if a.heldout67 else HELDOUT66 if a.heldout66 else HELDOUT65 if a.heldout65 else HELDOUT64 if a.heldout64 else HELDOUT63 if a.heldout63 else HELDOUT if a.heldout else NEW
     res = run(cfg, range(lo, hi), laws)
     if a.out:
         with open(a.out, "w") as f:

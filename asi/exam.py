@@ -194,6 +194,14 @@ def rule_text(rule, names=TYPE_NAMES):
             return f"«{names[q[1]]}» и «{names[q[2]]}» вместе — вдвое «{names[q[3]]}», после прохода"
         if k == "eqnot":
             return f"«{names[q[1]]}» и «{names[q[2]]}» нажаты поровну, а «{names[q[3]]}» — ни разу, после прохода"
+        if k == "diff5":                         # шаг 6.9: отложенный набор
+            return f"«{names[q[1]]}» нажата ровно на 5 больше, чем «{names[q[2]]}», после прохода"
+        if k == "sumy4":
+            return f"«{names[q[1]]}» и «{names[q[2]]}» вместе — на 4 больше, чем «{names[q[3]]}», после прохода"
+        if k == "dbl4":
+            return f"вдвое «{names[q[1]]}» — на 4 больше, чем «{names[q[2]]}», после прохода"
+        if k == "twoeq4":
+            return f"«{names[q[1]]}» и «{names[q[2]]}» поровну, а «{names[q[3]]}» — на 4 больше, после прохода"
         if k == "diff4":                         # шаг 6.8: отложенный набор
             return f"«{names[q[1]]}» нажата ровно на 4 больше, чем «{names[q[2]]}», после прохода"
         if k == "sumz":
@@ -256,11 +264,11 @@ def _marks(q):
         return {m for p in flat([q]) for m in _marks(p)}
     if q[0] in ("order", "within", "count", "odd"):
         return {q[1]}
-    if q[0] in ("after", "gap", "more", "sum", "same", "more2", "near1", "double", "apart2", "onemore", "pair2", "within1", "twoone", "minus1", "diff2", "diff3", "twomore", "diff4", "dbl2"):
+    if q[0] in ("after", "gap", "more", "sum", "same", "more2", "near1", "double", "apart2", "onemore", "pair2", "within1", "twoone", "minus1", "diff2", "diff3", "twomore", "diff4", "dbl2", "diff5", "dbl4"):
         return {q[1], q[2]}
     if q[0] in ("distinct", "total"):           # шаги 6.1–6.2: любые кнопки
         return set(MARKS)
-    if q[0] in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot", "sum3", "eqpair", "trisum", "eqthree", "sumz", "twoeq"):
+    if q[0] in ("cover", "same3", "sumeq", "balance", "chain", "halfsum", "eqnot", "sum3", "eqpair", "trisum", "eqthree", "sumz", "twoeq", "sumy4", "twoeq4"):
         return {q[1], q[2], q[3]}
     return set()
 
